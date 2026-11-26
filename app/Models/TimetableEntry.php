@@ -20,11 +20,39 @@ class TimetableEntry extends Model
         'semester_type',
         'cycle_week',
         'weekday_no',
+        'day_part',
         'start_time',
         'end_time',
         'duration_hours',
+        'is_in_pool',
+        'pool_reason',
+        'auditorium_hours',
         'locked',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'is_in_pool' => 'boolean',
+            'locked' => 'boolean',
+            'auditorium_hours' => 'decimal:2',
+        ];
+    }
+
+    public function displayDayPart(): string
+    {
+        if ($this->day_part !== null) {
+            return $this->day_part;
+        }
+
+        $startTime = substr($this->start_time, 0, 5);
+
+        return match (true) {
+            $startTime < '12:00' => 'morning',
+            $startTime < '16:00' => 'afternoon',
+            default => 'evening',
+        };
+    }
 
     public function group(): BelongsTo
     {

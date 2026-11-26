@@ -1,12 +1,21 @@
 <?php
 
+use App\Models\CurriculumSubject;
 use App\Models\CurriculumVersion;
+use App\Models\Department;
 use App\Models\Specialty;
+use App\Models\StudentFlow;
 use App\Models\StudentGroup;
 use App\Models\Subject;
 use App\Models\Teacher;
+use App\Models\TimetableEntry;
 use App\Models\User;
+use App\Services\ScheduleService;
+use App\Services\StudyDataImportService;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Role;
 
 function createStudyImportVersion(): CurriculumVersion
@@ -177,6 +186,7 @@ function planAzHtml(
     string $teacherName = 'Доцент д-р Иван Иванов',
     string $specialtyName = 'Изобразително изкуство - ССО',
     ?array $rows = null,
+    ?string $departmentName = null,
 ): string {
     $rows ??= [['Рисуване', $specialtyName, '1', '1', '1', 'Л', '30', '24']];
     $htmlRows = implode('', array_map(
@@ -184,7 +194,9 @@ function planAzHtml(
         $rows,
     ));
 
-    return '<!doctype html><html lang="bg"><meta charset="utf-8"><p>'.$teacherName.' · Възложен и редуциран: 120</p>'
+    return '<!doctype html><html lang="bg"><meta charset="utf-8">'
+        .($departmentName !== null ? '<div>Катедра „'.$departmentName.'“</div>' : '')
+        .'<p>'.$teacherName.' · Възложен и редуциран: 120</p>'
         .'<table><tr><th>Дисциплина</th><th>Специалност</th><th>Курс</th><th>Сем.</th><th>Гр.</th><th>Л/У</th><th>Пл.ч.</th><th>Брой студ.</th></tr>'
         .$htmlRows.'</table></html>';
 }
@@ -243,18 +255,132 @@ it('previews and confirms curriculum rows while retaining source columns and mis
         'semester_no' => 1,
         'course_year' => 1,
     ]);
-    $subject->refresh();
-    expect($subject->auditorium_hours)->toBe(60)
-        ->and($subject->lecture_hours)->toBe(0)
-        ->and($subject->exercise_hours)->toBe(0)
-        ->and($subject->self_study_hours)->toBe(30)
-        ->and($subject->control_type)->toBe('И');
-
     $sourceData = $subject->curriculumSubjects()->firstOrFail()->source_data;
     expect($sourceData['columns']['Кредити'])->toBe('5')
         ->and($preview['rows'][0]['warnings'])->toContain(
             'Часовете за лекции (Л) липсват в източника; стойността остава неизвестна.',
         );
+    $curriculumSubject = $version->subjects()->firstOrFail();
+    expect($curriculumSubject->subject_category)->toBe('mandatory')
+        ->and($curriculumSubject->is_selected)->toBeTrue()
+        ->and($curriculumSubject->auditorium_hours)->toBe(60)
+        ->and($curriculumSubject->lecture_hours)->toBe(0)
+        ->and($curriculumSubject->exercise_hours)->toBe(0)
+        ->and($curriculumSubject->self_study_hours)->toBe(30)
+        ->and($curriculumSubject->control_type)->toBe('И');
+});
+
+it('marks elective curriculum rows and skips elective rows without auditorium hours by default', function () {
+    $version = createStudyImportVersion();
+    $admin = createStudyImportAdmin();
+    $headers = ['Код', 'Дисциплина', 'Курс', 'Семестър', 'АЗ', 'Кредити'];
+    $rows = [
+        ['E-001', 'Избираема дисциплина: Илюстрация', '1', '1', '0', '2'],
+        ['F-001', 'Факултативна дисциплина: Калиграфия', '1', '1', '', '2'],
+        ['M-001', 'Рисуване', '1', '1', '60', '2'],
+    ];
+    $html = '<html><table><tr>'.implode('', array_map(fn (string $header): string => '<th>'.$header.'</th>', $headers)).'</tr>'
+        .implode('', array_map(
+            fn (array $row): string => '<tr>'.implode('', array_map(fn (string $cell): string => '<td>'.$cell.'</td>', $row)).'</tr>',
+            $rows,
+        )).'</table></html>';
+
+    $response = $this->actingAs($admin)
+        ->post(route('imports.preview'), [
+            'kind' => 'curriculum',
+            'curriculum_version_id' => $version->id,
+            'file' => UploadedFile::fake()->createWithContent('plan.html', $html),
+        ])
+        ->assertOk();
+    $previewRows = $response->viewData('preview')['rows'];
+
+    expect($previewRows[0]['subject_category'])->toBe('elective')
+        ->and($previewRows[0]['default_skip'])->toBeTrue()
+        ->and($previewRows[1]['subject_category'])->toBe('optional')
+        ->and($previewRows[1]['default_skip'])->toBeTrue()
+        ->and($previewRows[2]['subject_category'])->toBe('mandatory')
+        ->and($previewRows[2]['default_skip'])->toBeFalse();
+
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => 'create', 1 => 'skip', 2 => 'create'],
+    ])->assertRedirect(route('catalog.index'));
+
+    $this->assertDatabaseHas('curriculum_subjects', [
+        'subject_category' => 'elective',
+        'is_selected' => false,
+    ]);
+    $this->assertDatabaseHas('curriculum_subjects', [
+        'subject_category' => 'mandatory',
+        'is_selected' => true,
+    ]);
+    $this->assertDatabaseCount('curriculum_subjects', 2);
+
+    $electiveCurriculumSubject = $version->subjects()
+        ->where('subject_category', 'elective')
+        ->firstOrFail();
+    $this->patch(route('catalog.curriculum-subjects.selection.update', $electiveCurriculumSubject), [
+        'is_selected' => true,
+    ])->assertRedirect();
+    $repeat = submitStudyImportPreview('curriculum', $version, $html)->assertOk();
+    $this->post(route('imports.confirm'), [
+        'token' => $repeat->viewData('token'),
+        'subjects' => [
+            0 => (string) Subject::query()->where('code', 'E-001')->value('id'),
+            1 => 'skip',
+            2 => (string) Subject::query()->where('code', 'M-001')->value('id'),
+        ],
+    ])->assertRedirect(route('catalog.index'));
+
+    $this->assertDatabaseCount('curriculum_subjects', 2);
+    expect($electiveCurriculumSubject->fresh()->is_selected)->toBeTrue();
+});
+
+it('reads elective and optional section headings and resets to mandatory after semester summaries', function () {
+    $version = createStudyImportVersion();
+    $headers = ['Код', 'Наименование', 'Курс', 'Сем.', 'АЗ', 'Л', 'У'];
+    $html = '<html><table><tr>'.implode('', array_map(fn (string $header): string => '<th>'.$header.'</th>', $headers)).'</tr>'
+        .'<tr><td colspan="7"><b>Избираема дисциплина 3 - избира се 1 дисциплина/блок</b></td></tr>'
+        .'<tr><td>E-101</td><td>Типография</td><td>3</td><td>5</td><td>30</td><td>30</td><td>0</td></tr>'
+        .'<tr><td colspan="7"><b>Пояснение за вида и семестъра</b></td></tr>'
+        .'<tr><td colspan="7"><b>Факултативна дисциплина 2 - избира се 1 дисциплина/блок</b></td></tr>'
+        .'<tr><td>F-101</td><td>Калиграфия</td><td>3</td><td>5</td><td>30</td><td>0</td><td>30</td></tr>'
+        .'<tr><td>0</td><td>Всичко за ПЕТИ СЕМЕСТЪР - всички</td><td>3</td><td>5</td><td>60</td><td>30</td><td>30</td></tr>'
+        .'<tr><td>M-101</td><td>Практика</td><td>3</td><td>5</td><td>60</td><td>0</td><td>60</td></tr>'
+        .'</table></html>';
+
+    $response = $this->actingAs(createStudyImportAdmin())
+        ->post(route('imports.preview'), [
+            'kind' => 'curriculum',
+            'curriculum_version_id' => $version->id,
+            'file' => UploadedFile::fake()->createWithContent('categorized-plan.html', $html),
+        ])
+        ->assertOk();
+    $rows = $response->viewData('preview')['rows'];
+
+    expect($rows)->toHaveCount(4)
+        ->and($rows[0]['subject_name'])->toBe('Типография')
+        ->and($rows[0]['subject_category'])->toBe('elective')
+        ->and($rows[1]['subject_category'])->toBe('optional')
+        ->and($rows[2]['valid'])->toBeFalse()
+        ->and($rows[2]['warnings'])->toContain('Редът е обобщение за семестър, а не дисциплина; не може да бъде записан.')
+        ->and($rows[3]['subject_category'])->toBe('mandatory');
+
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => 'create', 1 => 'create', 2 => 'skip', 3 => 'create'],
+    ])->assertRedirect(route('catalog.index'));
+
+    expect($version->subjects()->orderBy('subject_id')->pluck('subject_category')->all())
+        ->toContain('elective', 'optional', 'mandatory');
+    $this->assertDatabaseHas('curriculum_subjects', [
+        'subject_category' => 'elective',
+        'is_selected' => false,
+    ]);
+    $this->assertDatabaseHas('curriculum_subjects', [
+        'subject_category' => 'optional',
+        'is_selected' => false,
+    ]);
 });
 
 it('maps identified study-plan fields and preserves the remaining 24-column source row', function () {
@@ -287,9 +413,16 @@ it('maps identified study-plan fields and preserves the remaining 24-column sour
     ])->assertRedirect(route('catalog.index'));
 
     $subject = Subject::query()->firstOrFail();
-    expect($subject->auditorium_hours)->toBe(48)
-        ->and($subject->lecture_hours)->toBe(30)
-        ->and($subject->exercise_hours)->toBe(18);
+    $curriculumSubject = $version->subjects()->firstOrFail();
+    expect($curriculumSubject->auditorium_hours)->toBe(48)
+        ->and($curriculumSubject->lecture_hours)->toBe(30)
+        ->and($curriculumSubject->exercise_hours)->toBe(18);
+
+    $this->get(route('catalog.curriculum-versions.show', $version))
+        ->assertOk()
+        ->assertSee('48')
+        ->assertSee('30')
+        ->assertSee('18');
 });
 
 it('discovers and imports the saved university plan table with abbreviated headers', function () {
@@ -325,8 +458,8 @@ it('discovers and imports the saved university plan table with abbreviated heade
         'semester_no' => 3,
         'course_year' => 2,
     ]);
-    expect(Subject::query()->firstOrFail()->auditorium_hours)->toBe(48)
-        ->and(Subject::query()->firstOrFail()->control_type)->toBe('И');
+    expect($version->subjects()->firstOrFail()->auditorium_hours)->toBe(48)
+        ->and($version->subjects()->firstOrFail()->control_type)->toBe('И');
     $this->assertDatabaseCount('subjects', 1);
     $this->assertDatabaseCount('curriculum_subjects', 1);
 });
@@ -343,7 +476,6 @@ it('does not duplicate curriculum records when the same file is imported again',
     ])->assertRedirect();
 
     $subjectId = (string) Subject::query()->value('id');
-    Subject::query()->firstOrFail()->update(['control_type' => 'ТО']);
     $second = submitStudyImportPreview('curriculum', $version, curriculumHtml())->assertOk();
     expect($second->viewData('preview')['rows'][0]['status'])->toBe('already_imported');
     $this->post(route('imports.confirm'), [
@@ -353,7 +485,88 @@ it('does not duplicate curriculum records when the same file is imported again',
 
     $this->assertDatabaseCount('subjects', 1);
     $this->assertDatabaseCount('curriculum_subjects', 1);
-    expect(Subject::query()->firstOrFail()->control_type)->toBe('И');
+    expect($version->subjects()->firstOrFail()->control_type)->toBe('И');
+});
+
+it('keeps discipline workload values separate between curriculum versions', function () {
+    $version = createStudyImportVersion();
+    $otherVersion = $version->replicate();
+    $otherVersion->name = 'Учебен план 2027';
+    $otherVersion->version_year = 2027;
+    $otherVersion->save();
+    $subject = Subject::query()->create([
+        'code' => 'ART-101',
+        'name' => 'Рисуване',
+    ]);
+
+    $firstPlanSubject = CurriculumSubject::query()->create([
+        'curriculum_version_id' => $version->id,
+        'subject_id' => $subject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+        'auditorium_hours' => 60,
+        'lecture_hours' => 40,
+        'exercise_hours' => 20,
+        'self_study_hours' => 10,
+        'control_type' => 'И',
+    ]);
+    $secondPlanSubject = CurriculumSubject::query()->create([
+        'curriculum_version_id' => $otherVersion->id,
+        'subject_id' => $subject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+        'auditorium_hours' => 30,
+        'lecture_hours' => 20,
+        'exercise_hours' => 10,
+        'self_study_hours' => 5,
+        'control_type' => 'ТО',
+    ]);
+
+    expect($firstPlanSubject->hourValues()['auditorium_hours'])->toBe(60)
+        ->and($firstPlanSubject->hourValues()['self_study_hours'])->toBe(10)
+        ->and($secondPlanSubject->hourValues()['auditorium_hours'])->toBe(30)
+        ->and($secondPlanSubject->hourValues()['self_study_hours'])->toBe(5)
+        ->and($subject->fresh()->code)->toBe('ART-101');
+});
+
+it('migrates legacy subject workload into plan rows before removing catalog columns', function () {
+    $version = createStudyImportVersion();
+    $subject = Subject::query()->create([
+        'code' => 'ART-101',
+        'name' => 'Рисуване',
+    ]);
+    $curriculumSubject = CurriculumSubject::query()->create([
+        'curriculum_version_id' => $version->id,
+        'subject_id' => $subject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+    ]);
+
+    Schema::table('subjects', function (Blueprint $table): void {
+        $table->unsignedSmallInteger('auditorium_hours')->nullable();
+        $table->unsignedSmallInteger('lecture_hours')->nullable();
+        $table->unsignedSmallInteger('exercise_hours')->nullable();
+        $table->unsignedSmallInteger('self_study_hours')->nullable();
+        $table->string('control_type', 30)->nullable();
+    });
+    DB::table('subjects')->where('id', $subject->id)->update([
+        'auditorium_hours' => 60,
+        'lecture_hours' => 30,
+        'exercise_hours' => 30,
+        'self_study_hours' => 20,
+        'control_type' => 'И',
+    ]);
+
+    $migration = require database_path('migrations/2026_11_11_150000_remove_shared_subject_workload_columns.php');
+    $migration->up();
+
+    expect($curriculumSubject->fresh()->hourValues())->toBe([
+        'auditorium_hours' => 60,
+        'lecture_hours' => 30,
+        'exercise_hours' => 30,
+        'self_study_hours' => 20,
+        'control_type' => 'И',
+    ])->and(Schema::hasColumn('subjects', 'auditorium_hours'))->toBeFalse();
 });
 
 it('shows ambiguous subject matches and imports only the explicitly selected record', function () {
@@ -426,6 +639,19 @@ it('previews and imports PlanAZ rows without requiring one curriculum version', 
         'group_name' => '1',
         'student_count' => 24,
     ]);
+    $importedGroup = StudentGroup::query()->firstOrFail();
+    expect($importedGroup->display_name)->toBe('1 курс');
+
+    StudentGroup::query()->create([
+        'specialty_id' => $importedGroup->specialty_id,
+        'curriculum_version_id' => $importedGroup->curriculum_version_id,
+        'course_year' => 1,
+        'group_name' => '2',
+        'student_count' => 20,
+    ]);
+
+    expect($importedGroup->fresh()->display_name)->toBe('1 курс · група 1')
+        ->and(StudentGroup::query()->where('group_name', '2')->firstOrFail()->display_name)->toBe('1 курс · група 2');
 
     $teacher = Teacher::query()->firstOrFail();
     $subject = Subject::query()->firstOrFail();
@@ -450,6 +676,173 @@ it('previews and imports PlanAZ rows without requiring one curriculum version', 
         ->and($teacher->last_name)->toBe('Иванов');
 });
 
+it('hides an unnumbered course group from selectors when numbered subgroups exist', function () {
+    $admin = createStudyImportAdmin();
+    $specialty = Specialty::query()->create(['name' => 'Графичен дизайн и визуални комуникации']);
+    $version = CurriculumVersion::query()->create([
+        'specialty_id' => $specialty->id,
+        'name' => 'Учебен план 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+    $subject = Subject::query()->create([
+        'code' => 'GD-101',
+        'name' => 'Основи на графичния дизайн',
+    ]);
+    CurriculumSubject::query()->create([
+        'curriculum_version_id' => $version->id,
+        'subject_id' => $subject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+        'auditorium_hours' => 60,
+        'lecture_hours' => 60,
+        'is_selected' => true,
+    ]);
+
+    foreach ([null, '1', '2'] as $groupName) {
+        StudentGroup::query()->create([
+            'specialty_id' => $specialty->id,
+            'curriculum_version_id' => $version->id,
+            'course_year' => 1,
+            'group_name' => $groupName,
+            'student_count' => 10,
+        ]);
+    }
+
+    $singleGroupSpecialty = Specialty::query()->create(['name' => 'Графика']);
+    $singleGroupVersion = CurriculumVersion::query()->create([
+        'specialty_id' => $singleGroupSpecialty->id,
+        'name' => 'Учебен план 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+    $singleGroupSubject = Subject::query()->create([
+        'code' => 'GR-101',
+        'name' => 'Основи на графиката',
+    ]);
+    CurriculumSubject::query()->create([
+        'curriculum_version_id' => $singleGroupVersion->id,
+        'subject_id' => $singleGroupSubject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+        'auditorium_hours' => 60,
+        'lecture_hours' => 60,
+        'is_selected' => true,
+    ]);
+    StudentGroup::query()->create([
+        'specialty_id' => $singleGroupSpecialty->id,
+        'curriculum_version_id' => $singleGroupVersion->id,
+        'course_year' => 1,
+        'group_name' => null,
+        'student_count' => 20,
+    ]);
+
+    $this->actingAs($admin)
+        ->get(route('catalog.index', ['tab' => 'organization']))
+        ->assertOk()
+        ->assertSee('Графичен дизайн и визуални комуникации · 1 курс · група 1')
+        ->assertSee('Графичен дизайн и визуални комуникации · 1 курс · група 2')
+        ->assertDontSee('Графичен дизайн и визуални комуникации · 1 курс</strong>')
+        ->assertSee('Графика · 1 курс');
+
+    $scheduleResponse = $this->get(route('schedules.index'))->assertOk();
+    expect($scheduleResponse->viewData('groups')->pluck('group_name')->all())->toBe(['1', '2', null]);
+
+    $scheduleResponse
+        ->assertSee('Графичен дизайн и визуални комуникации - група 1')
+        ->assertSee('Графичен дизайн и визуални комуникации - група 2')
+        ->assertSee('Графика')
+        ->assertDontSee('Графика - група 1')
+        ->assertDontSee('<optgroup', false)
+        ->assertDontSee('Графичен дизайн и визуални комуникации · 1 курс</option>');
+
+    expect(StudentGroup::query()
+        ->hideUnnumberedIfSubgroupsExist()
+        ->where('specialty_id', $specialty->id)
+        ->pluck('group_name')
+        ->all())->toBe(['1', '2'])
+        ->and(StudentGroup::query()
+            ->hideUnnumberedIfSubgroupsExist()
+            ->where('specialty_id', $singleGroupSpecialty->id)
+            ->pluck('group_name')
+            ->all())->toBe([null]);
+});
+
+it('maps legacy PlanAZ specialty labels to the current specialty and curriculum version', function () {
+    $admin = createStudyImportAdmin();
+    $specialty = Specialty::query()->create(['name' => 'Графика']);
+    $version = CurriculumVersion::query()->create([
+        'specialty_id' => $specialty->id,
+        'name' => 'Учебен план 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+
+    $response = $this->actingAs($admin)
+        ->post(route('imports.preview'), [
+            'kind' => 'teachers',
+            'employment_category' => 'full_time',
+            'academic_year' => '2026/2027',
+            'file' => UploadedFile::fake()->createWithContent(
+                'PlanAZ.html',
+                planAzHtml(specialtyName: 'Изящни изкуства - Графика Вече няма такава - ССО'),
+            ),
+        ])
+        ->assertOk();
+
+    expect($response->viewData('preview')['rows'][0]['specialty_name'])->toBe('Графика');
+
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => 'create'],
+        'teachers' => [0 => 'create'],
+    ])->assertRedirect(route('catalog.index'));
+
+    $this->assertDatabaseCount('specialties', 1);
+    $this->assertDatabaseHas('student_groups', [
+        'specialty_id' => $specialty->id,
+        'curriculum_version_id' => $version->id,
+        'course_year' => 1,
+        'group_name' => '1',
+    ]);
+});
+
+it('uses the active curriculum version when a cohort-specific plan is missing', function () {
+    $admin = createStudyImportAdmin();
+    $specialty = Specialty::query()->create(['name' => 'Изобразително изкуство']);
+    CurriculumVersion::query()->create([
+        'specialty_id' => $specialty->id,
+        'name' => 'Учебен план 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+
+    $response = $this->actingAs($admin)
+        ->post(route('imports.preview'), [
+            'kind' => 'teachers',
+            'employment_category' => 'full_time',
+            'academic_year' => '2026/2027',
+            'file' => UploadedFile::fake()->createWithContent(
+                'PlanAZ.html',
+                planAzHtml(rows: [['Рисуване', 'Изобразително изкуство', '2', '3', '1', 'Л', '30', '24']]),
+            ),
+        ])
+        ->assertOk();
+
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => 'create'],
+        'teachers' => [0 => 'create'],
+    ])->assertRedirect(route('catalog.index'));
+
+    $this->assertDatabaseHas('student_groups', [
+        'specialty_id' => $specialty->id,
+        'curriculum_version_id' => CurriculumVersion::query()->where('specialty_id', $specialty->id)->value('id'),
+        'course_year' => 2,
+        'group_name' => '1',
+    ]);
+});
+
 it('associates each PlanAZ table with its preceding teacher name and strips workload metadata', function () {
     $admin = createStudyImportAdmin();
     $existingTeacher = Teacher::query()->create([
@@ -464,9 +857,9 @@ it('associates each PlanAZ table with its preceding teacher name and strips work
     $table = fn (array $row): string => '<table><tr>'.implode('', array_map(fn (string $header): string => '<th>'.$header.'</th>', $headers))
         .'</tr><tr>'.implode('', array_map(fn (string $cell): string => '<td>'.$cell.'</td>', $row)).'</tr></table>';
     $html = '<!doctype html><html lang="bg"><meta charset="utf-8"><body>'
-        .'<p><span class="h3">ас.</span> <span class="h3">Борислав</span> <span class="h3">Александров</span> <span class="h3">Петров</span> Задължителен норматив: 0 Възложен и редуциран: 24</p>'
+        .'<p><span class="h3">ас.</span> <span class="h3">Борислав</span> <span class="h3">Александров</span> <span class="h3">Петров</span> Задължителен норматив: 0 Възложен и редуциран: 24 · Факултет по изобразително изкуство Катедра "Катедра Рисуване"</p>'
         .$table(['Рисуване', 'Задължителна', 'Изобразително изкуство - ССО', 'РФ', '1', '1', '1', 'Л', '24', '24'])
-        .'<p><span class="h3">доц.</span> <span class="h3">Мария</span> <span class="h3">Стефанова</span> <span class="h3">Иванова</span> Задължителен норматив: 80 Възложен и редуциран: 18</p>'
+        .'<p><span class="h3">доц.</span> <span class="h3">Мария</span> <span class="h3">Стефанова</span> <span class="h3">Иванова</span> Задължителен норматив: 80 Възложен и редуциран: 18 · Факултет по изобразително изкуство Катедра "Катедра Композиция"</p>'
         .$table(['Композиция', 'Задължителна', 'Изобразително изкуство - ССО', 'РФ', '1', '1', '2', 'У', '18', '20'])
         .'</body></html>';
 
@@ -485,9 +878,11 @@ it('associates each PlanAZ table with its preceding teacher name and strips work
         ->and($preview['rows'][0]['teacher_parts']['first_name'])->toBe('Борислав Александров')
         ->and($preview['rows'][0]['teacher_parts']['last_name'])->toBe('Петров')
         ->and($preview['rows'][0]['teacher_total_assigned_hours'])->toBe(24)
+        ->and($preview['rows'][0]['department_name'])->toBe('Катедра Рисуване')
         ->and($preview['rows'][1]['teacher_name'])->toBe('доц. Мария Стефанова Иванова')
         ->and($preview['rows'][1]['teacher_candidates'][0]['id'])->toBe($existingTeacher->id)
-        ->and($preview['rows'][1]['teacher_total_assigned_hours'])->toBe(18);
+        ->and($preview['rows'][1]['teacher_total_assigned_hours'])->toBe(18)
+        ->and($preview['rows'][1]['department_name'])->toBe('Катедра Композиция');
 
     $this->post(route('imports.confirm'), [
         'token' => $response->viewData('token'),
@@ -496,6 +891,9 @@ it('associates each PlanAZ table with its preceding teacher name and strips work
     ])->assertRedirect(route('catalog.index'));
 
     $createdTeacher = Teacher::query()->where('last_name', 'Петров')->firstOrFail();
+    expect($createdTeacher->departmentRecord?->name)->toBe('Катедра Рисуване')
+        ->and($existingTeacher->fresh()->departmentRecord?->name)->toBe('Катедра Композиция')
+        ->and(Department::query()->count())->toBe(2);
     $this->assertDatabaseHas('teacher_assignments', [
         'teacher_id' => $createdTeacher->id,
         'subject_id' => Subject::query()->where('name', 'Рисуване')->value('id'),
@@ -506,6 +904,295 @@ it('associates each PlanAZ table with its preceding teacher name and strips work
         'subject_id' => Subject::query()->where('name', 'Композиция')->value('id'),
         'coverage_type' => 'exercise',
     ]);
+});
+
+it('assigns imported PlanAZ teachers to the matching group and lesson type', function () {
+    $admin = createStudyImportAdmin();
+    $specialty = Specialty::query()->create(['name' => 'Изобразително изкуство']);
+    $version = CurriculumVersion::query()->create([
+        'specialty_id' => $specialty->id,
+        'name' => 'Учебен план 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+    $subject = Subject::query()->create(['code' => 'ART-101', 'name' => 'Рисуване']);
+    CurriculumSubject::query()->create([
+        'curriculum_version_id' => $version->id,
+        'subject_id' => $subject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+        'subject_category' => 'mandatory',
+        'is_selected' => true,
+        'auditorium_hours' => 60,
+        'lecture_hours' => 30,
+        'exercise_hours' => 30,
+    ]);
+    $lectureTeacher = Teacher::query()->create([
+        'first_name' => 'Иван',
+        'last_name' => 'Иванов',
+        'title' => 'ас.',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    $groupTwoLectureTeacher = Teacher::query()->create([
+        'first_name' => 'Мария',
+        'last_name' => 'Петрова',
+        'title' => 'доц.',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    $exerciseTeacher = Teacher::query()->create([
+        'first_name' => 'Елена',
+        'last_name' => 'Георгиева',
+        'title' => 'гл. ас.',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    $headers = ['Дисциплина', 'Вид', 'Специалност', 'ФО', 'Курс', 'Сем.', 'Гр.', 'Л/У', 'Пл.ч.', 'Брой студ.'];
+    $table = fn (array $row): string => '<table><tr>'.implode('', array_map(fn (string $header): string => '<th>'.$header.'</th>', $headers))
+        .'</tr><tr>'.implode('', array_map(fn (string $cell): string => '<td>'.$cell.'</td>', $row)).'</tr></table>';
+    $html = '<!doctype html><html lang="bg"><meta charset="utf-8"><body>'
+        .'<p><span class="h3">ас.</span> <span class="h3">Иван</span> <span class="h3">Иванов</span> Възложен и редуциран: 30</p>'
+        .$table(['Рисуване', 'Задължителна', 'Изобразително изкуство - ССО', 'РФ', '1', '1', '1', 'Л', '30', '20'])
+        .'<p><span class="h3">доц.</span> <span class="h3">Мария</span> <span class="h3">Петрова</span> Възложен и редуциран: 30</p>'
+        .$table(['Рисуване', 'Задължителна', 'Изобразително изкуство - ССО', 'РФ', '1', '1', '2', 'Л', '30', '18'])
+        .'<p><span class="h3">гл. ас.</span> <span class="h3">Елена</span> <span class="h3">Георгиева</span> Възложен и редуциран: 30</p>'
+        .$table(['Рисуване', 'Задължителна', 'Изобразително изкуство - ССО', 'РФ', '1', '1', '1', 'У', '30', '20'])
+        .'</body></html>';
+
+    $response = $this->actingAs($admin)
+        ->post(route('imports.preview'), [
+            'kind' => 'teachers',
+            'employment_category' => 'full_time',
+            'academic_year' => '2026/2027',
+            'file' => UploadedFile::fake()->createWithContent('PlanAZ.html', $html),
+        ])
+        ->assertOk()
+        ->assertSee('value="'.$lectureTeacher->id.'" selected', false)
+        ->assertSee('value="'.$groupTwoLectureTeacher->id.'" selected', false)
+        ->assertSee('value="'.$exerciseTeacher->id.'" selected', false);
+    $preview = $response->viewData('preview');
+
+    expect(count($preview['rows']))->toBe(3)
+        ->and($preview['rows'][0]['subject_candidates'][0]['id'])->toBe($subject->id)
+        ->and($preview['rows'][0]['teacher_candidates'][0]['id'])->toBe($lectureTeacher->id)
+        ->and($preview['rows'][1]['teacher_candidates'][0]['id'])->toBe($groupTwoLectureTeacher->id)
+        ->and($preview['rows'][2]['teacher_candidates'][0]['id'])->toBe($exerciseTeacher->id)
+        ->and($preview['rows'][0]['coverage_type'])->toBe('lecture')
+        ->and($preview['rows'][1]['coverage_type'])->toBe('lecture')
+        ->and($preview['rows'][2]['coverage_type'])->toBe('exercise');
+
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => (string) $subject->id, 1 => (string) $subject->id, 2 => (string) $subject->id],
+        'teachers' => [
+            0 => (string) $lectureTeacher->id,
+            1 => (string) $groupTwoLectureTeacher->id,
+            2 => (string) $exerciseTeacher->id,
+        ],
+    ])->assertRedirect(route('catalog.index'));
+
+    $groupOne = StudentGroup::query()->where('group_name', '1')->firstOrFail();
+    $groupTwo = StudentGroup::query()->where('group_name', '2')->firstOrFail();
+    $this->assertDatabaseCount('student_groups', 2);
+    $scheduleService = app(ScheduleService::class);
+    $scheduleService->generateForGroup($groupOne, '2026/2027', 'winter');
+    $scheduleService->generateForGroup($groupTwo, '2026/2027', 'winter');
+
+    $groupOneLecture = TimetableEntry::query()
+        ->where('group_id', $groupOne->id)
+        ->where('coverage_type', 'lecture')
+        ->firstOrFail();
+    $groupOneExercise = TimetableEntry::query()
+        ->where('group_id', $groupOne->id)
+        ->where('coverage_type', 'exercise')
+        ->firstOrFail();
+    $groupTwoLecture = TimetableEntry::query()
+        ->where('group_id', $groupTwo->id)
+        ->where('coverage_type', 'lecture')
+        ->firstOrFail();
+    expect($groupOneLecture->teacher_id)->toBe($lectureTeacher->id)
+        ->and($groupOneExercise->teacher_id)->toBe($exerciseTeacher->id)
+        ->and($groupTwoLecture->teacher_id)->toBe($groupTwoLectureTeacher->id);
+
+    $manualTeacher = Teacher::query()->create([
+        'first_name' => 'Николай',
+        'last_name' => 'Димитров',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    $scheduleService->moveEntry($groupOneLecture, [
+        'cycle_week' => $groupOneLecture->cycle_week,
+        'weekday_no' => $groupOneLecture->weekday_no,
+        'start_time' => $groupOneLecture->start_time,
+        'end_time' => $groupOneLecture->end_time,
+        'duration_hours' => $groupOneLecture->duration_hours,
+        'teacher_id' => $manualTeacher->id,
+        'room_id' => $groupOneLecture->room_id,
+        'locked' => false,
+        'is_in_pool' => true,
+    ]);
+
+    $this->assertDatabaseHas('teacher_assignments', [
+        'teacher_id' => $manualTeacher->id,
+        'student_group_id' => $groupOne->id,
+        'coverage_type' => 'lecture',
+    ]);
+    $this->assertDatabaseHas('teacher_assignments', [
+        'teacher_id' => $groupTwoLectureTeacher->id,
+        'student_group_id' => $groupTwo->id,
+        'coverage_type' => 'lecture',
+    ]);
+    $this->assertDatabaseHas('teacher_assignments', [
+        'teacher_id' => $exerciseTeacher->id,
+        'student_group_id' => $groupOne->id,
+        'coverage_type' => 'exercise',
+    ]);
+    $this->get(route('catalog.curriculum-versions.show', $version))
+        ->assertOk()
+        ->assertSee('Група 1')
+        ->assertSee('Група 2');
+});
+
+it('creates an imported student flow from the anchor row and following in-flow rows', function () {
+    $admin = createStudyImportAdmin();
+    $specialtyOne = Specialty::query()->create(['name' => 'Илюстрация']);
+    $specialtyTwo = Specialty::query()->create(['name' => 'Графичен дизайн']);
+    $versionOne = CurriculumVersion::query()->create([
+        'specialty_id' => $specialtyOne->id,
+        'name' => 'План 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+    $versionTwo = CurriculumVersion::query()->create([
+        'specialty_id' => $specialtyTwo->id,
+        'name' => 'План 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+    $subject = Subject::query()->create(['code' => 'ART-205', 'name' => 'Цветознание']);
+    foreach ([$versionOne, $versionTwo] as $version) {
+        CurriculumSubject::query()->create([
+            'curriculum_version_id' => $version->id,
+            'subject_id' => $subject->id,
+            'semester_no' => 1,
+            'course_year' => 1,
+            'subject_category' => 'mandatory',
+            'is_selected' => true,
+            'auditorium_hours' => 60,
+            'lecture_hours' => 60,
+        ]);
+    }
+    $teacher = Teacher::query()->create([
+        'first_name' => 'Иван',
+        'last_name' => 'Иванов',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    $headers = ['Дисциплина', 'Вид', 'Специалност', 'ФО', 'Курс', 'Сем.', 'Гр.', 'Л/У', 'Пл.ч.', 'Брой студенти в поток'];
+    $table = fn (array $row): string => '<table><tr>'.implode('', array_map(fn (string $header): string => '<th>'.$header.'</th>', $headers))
+        .'</tr><tr>'.implode('', array_map(fn (string $cell): string => '<td>'.$cell.'</td>', $row)).'</tr></table>';
+    $html = '<!doctype html><html lang="bg"><meta charset="utf-8"><body>'
+        .'<p><span class="h3">ас.</span> <span class="h3">Иван</span> <span class="h3">Иванов</span> Възложен и редуциран: 60</p>'
+        .$table(['Цветознание', 'Задължителна', 'Илюстрация - ССО', 'РФ', '1', '1', '1', 'Л', '60', 'Поток бр. ст. 38'])
+        .$table(['Цветознание', 'Задължителна', 'Графичен дизайн - ССО', 'РФ', '1', '1', '1', 'Л', '60', 'в поток'])
+        .'</body></html>';
+
+    $response = $this->actingAs($admin)
+        ->post(route('imports.preview'), [
+            'kind' => 'teachers',
+            'employment_category' => 'full_time',
+            'academic_year' => '2026/2027',
+            'file' => UploadedFile::fake()->createWithContent('PlanAZ.html', $html),
+        ])
+        ->assertOk()
+        ->assertSee('започва общ поток', false)
+        ->assertSee('участник „в поток“', false);
+    $preview = $response->viewData('preview');
+    expect($preview['rows'][0]['flow_role'])->toBe('leader')
+        ->and($preview['rows'][1]['flow_role'])->toBe('member');
+
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => (string) $subject->id, 1 => (string) $subject->id],
+        'teachers' => [0 => (string) $teacher->id, 1 => (string) $teacher->id],
+    ])->assertRedirect(route('catalog.index'));
+
+    $groupOne = StudentGroup::query()->where('specialty_id', $specialtyOne->id)->firstOrFail();
+    $groupTwo = StudentGroup::query()->where('specialty_id', $specialtyTwo->id)->firstOrFail();
+    $flow = StudentFlow::query()->where('subject_id', $subject->id)->firstOrFail();
+    expect($flow->name)->toBe('Цветознание - поток')
+        ->and($flow->groups()->pluck('student_groups.id')->sort()->values()->all())->toBe([$groupOne->id, $groupTwo->id]);
+    $this->assertDatabaseCount('teacher_assignments', 2);
+
+    $flow->groups()->detach($groupOne->id);
+    $repeatImport = app(StudyDataImportService::class)->confirm($preview, [
+        'subjects' => [0 => (string) $subject->id, 1 => (string) $subject->id],
+        'teachers' => [0 => (string) $teacher->id, 1 => (string) $teacher->id],
+    ]);
+
+    $newFlow = StudentFlow::query()->where('name', 'Цветознание - поток (2)')->firstOrFail();
+    expect($repeatImport['created'])->toBe(0)
+        ->and(StudentFlow::query()->count())->toBe(2)
+        ->and($flow->groups()->pluck('student_groups.id')->all())->toBe([$groupTwo->id])
+        ->and($newFlow->groups()->pluck('student_groups.id')->sort()->values()->all())->toBe([$groupOne->id, $groupTwo->id]);
+    $this->assertDatabaseCount('teacher_assignments', 2);
+
+    app(StudyDataImportService::class)->confirm($preview, [
+        'subjects' => [0 => (string) $subject->id, 1 => (string) $subject->id],
+        'teachers' => [0 => (string) $teacher->id, 1 => (string) $teacher->id],
+    ]);
+    expect(StudentFlow::query()->count())->toBe(2);
+    $flow->groups()->detach($groupTwo->id);
+    $flow->delete();
+    $flow = $newFlow;
+
+    $service = app(ScheduleService::class);
+    $first = $service->generateForGroup($groupOne, '2026/2027', 'winter');
+    $service->generateForGroup($groupTwo, '2026/2027', 'winter');
+    expect($first['entries'])->toBeEmpty()
+        ->and(TimetableEntry::query()->where('student_flow_id', $flow->id)->where('is_in_pool', true)->count())->toBe(3);
+});
+
+it('imports abbreviated curriculum control values into the summary plan', function () {
+    $admin = createStudyImportAdmin();
+    $version = createStudyImportVersion();
+    $headers = ['Код', 'Дисциплина', 'Курс', 'Семестър', 'АЗ', 'Л', 'У', 'Форма на контрол'];
+    $rows = [
+        ['CTRL-1', 'Изпитен контрол', '1', '1', '30', '30', '0', 'И'],
+        ['CTRL-2', 'Текущ контрол', '1', '1', '30', '0', '30', 'ТО'],
+        ['CTRL-3', 'Продължаващ контрол', '1', '1', '30', '30', '0', 'П'],
+    ];
+    $html = '<!doctype html><html lang="bg"><meta charset="utf-8"><table><tr>'
+        .implode('', array_map(fn (string $header): string => '<th>'.$header.'</th>', $headers)).'</tr>'
+        .implode('', array_map(
+            fn (array $row): string => '<tr>'.implode('', array_map(fn (string $cell): string => '<td>'.$cell.'</td>', $row)).'</tr>',
+            $rows,
+        )).'</table></html>';
+
+    $response = $this->actingAs($admin)
+        ->post(route('imports.preview'), [
+            'kind' => 'curriculum',
+            'curriculum_version_id' => $version->id,
+            'file' => UploadedFile::fake()->createWithContent('plan.html', $html),
+        ])
+        ->assertOk();
+    expect(array_column($response->viewData('preview')['rows'], 'normalized_control_type'))->toBe(['И', 'ТО', 'П']);
+    $this->post(route('imports.confirm'), [
+        'token' => $response->viewData('token'),
+        'subjects' => [0 => 'create', 1 => 'create', 2 => 'create'],
+    ])->assertRedirect(route('catalog.index'));
+
+    $this->get(route('catalog.curriculum-versions.show', $version))
+        ->assertOk()
+        ->assertSee('Изпит (И)')
+        ->assertSee('Текуща оценка (ТО)')
+        ->assertSee('Продължаваща дисциплина (П)');
 });
 
 it('updates matching PlanAZ assignments on reimport without duplicating them', function () {
@@ -552,6 +1239,43 @@ it('updates matching PlanAZ assignments on reimport without duplicating them', f
     ]);
     $this->assertDatabaseCount('specialties', 1);
     $this->assertDatabaseCount('student_groups', 1);
+});
+
+it('imports a department for a teacher and does not erase it when the source omits the department', function () {
+    $this->actingAs(createStudyImportAdmin());
+    $teacher = Teacher::query()->create([
+        'first_name' => 'Иван',
+        'last_name' => 'Иванов',
+        'department' => 'Стара катедра',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 0,
+        'active' => true,
+    ]);
+
+    $withDepartment = submitStudyImportPreview(
+        'teachers',
+        null,
+        planAzHtml(departmentName: 'Нова катедра'),
+    )->assertOk()->assertViewHas('preview', fn (array $preview): bool => $preview['rows'][0]['department_name'] === 'Нова катедра');
+    $this->post(route('imports.confirm'), [
+        'token' => $withDepartment->viewData('token'),
+        'subjects' => [0 => 'create'],
+        'teachers' => [0 => (string) $teacher->id],
+    ])->assertRedirect();
+    expect($teacher->fresh()->department)->toBe('Нова катедра')
+        ->and($teacher->fresh()->departmentRecord?->name)->toBe('Нова катедра')
+        ->and(Department::query()->count())->toBe(1);
+    $departmentId = $teacher->fresh()->department_id;
+
+    $withoutDepartment = submitStudyImportPreview('teachers', null, planAzHtml())->assertOk();
+    $this->post(route('imports.confirm'), [
+        'token' => $withoutDepartment->viewData('token'),
+        'subjects' => [0 => 'create'],
+        'teachers' => [0 => (string) $teacher->id],
+    ])->assertRedirect();
+    expect($teacher->fresh()->department)->toBe('Нова катедра')
+        ->and($teacher->fresh()->department_id)->toBe($departmentId)
+        ->and(Department::query()->count())->toBe(1);
 });
 
 it('imports separate staff and honorary files without duplicating a teacher', function () {

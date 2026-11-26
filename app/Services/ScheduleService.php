@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\CurriculumSubject;
 use App\Models\Room;
+use App\Models\ScheduleNote;
 use App\Models\StudentFlow;
 use App\Models\StudentGroup;
 use App\Models\Subject;
@@ -37,6 +38,22 @@ class ScheduleService
         7 => 'Неделя',
     ];
 
+    public function teachingHours(string $startTime, string $endTime): int
+    {
+        [$startHour, $startMinute] = array_map('intval', explode(':', substr($startTime, 0, 5)));
+        [$endHour, $endMinute] = array_map('intval', explode(':', substr($endTime, 0, 5)));
+        $elapsedMinutes = ($endHour * 60 + $endMinute) - ($startHour * 60 + $startMinute);
+        $hours = max(1, (int) ceil(($elapsedMinutes - 15) / 60));
+
+        if ($hours > 16) {
+            throw ValidationException::withMessages([
+                'duration_hours' => 'Продължителността не може да надвишава 16 учебни часа.',
+            ]);
+        }
+
+        return $hours;
+    }
+
     /**
      * @return array{
      *     entries: array<int, TimetableEntry>,
@@ -61,6 +78,7 @@ class ScheduleService
 
             foreach ($pairedGroups as $pairedGroup) {
                 $this->recordRevision($pairedGroup, $academicYear, $semesterType, 'Автоматично генериране');
+                $this->saveScheduleInputSnapshot($pairedGroup, $academicYear, $semesterType);
             }
 
             return [
@@ -68,6 +86,390 @@ class ScheduleService
                 'unscheduled' => [...$firstResult['unscheduled'], ...$secondResult['unscheduled']],
                 'warnings' => [...$firstResult['warnings'], ...$secondResult['warnings']],
                 'analysis' => [...$firstResult['analysis'], ...$secondResult['analysis']],
+            ];
+        });
+    }
+
+    /**
+     * Reconcile curriculum-derived lesson blocks while leaving every retained block in its current slot.
+     *
+     * @return array{added:int, pooled:int, removed:int, updated:int, messages:array<int, string>, warnings:array<int, string>}
+     */
+    public function refreshForGroup(StudentGroup $group, string $academicYear, string $semesterType): array
+    {
+        $result = ['added' => 0, 'pooled' => 0, 'removed' => 0, 'updated' => 0, 'messages' => [], 'warnings' => []];
+
+        DB::transaction(function () use ($group, $academicYear, $semesterType, &$result): void {
+            $poolPeriodIndex = 0;
+            $semesterParity = $semesterType === 'winter' ? 1 : 0;
+            $curriculumSubjects = CurriculumSubject::query()
+                ->with('subject')
+                ->where('curriculum_version_id', $group->curriculum_version_id)
+                ->where('course_year', $group->course_year)
+                ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+                ->where('is_selected', true)
+                ->get();
+            $selectedSubjectIds = $curriculumSubjects->pluck('subject_id')->unique();
+
+            $result['pooled'] += TimetableEntry::query()
+                ->where('group_id', $group->id)
+                ->where('academic_year', $academicYear)
+                ->where('semester_type', $semesterType)
+                ->whereNotNull('subject_id')
+                ->whereNull('student_flow_id')
+                ->whereNotIn('subject_id', $selectedSubjectIds->isEmpty() ? [0] : $selectedSubjectIds)
+                ->where('locked', false)
+                ->where('is_in_pool', false)
+                ->update([
+                    'is_in_pool' => true,
+                    'pool_reason' => 'auto',
+                    'updated_at' => now(),
+                ]);
+            $result['removed'] += TimetableEntry::query()
+                ->where('group_id', $group->id)
+                ->where('academic_year', $academicYear)
+                ->where('semester_type', $semesterType)
+                ->whereNotNull('subject_id')
+                ->whereNull('student_flow_id')
+                ->whereNotIn('subject_id', $selectedSubjectIds->isEmpty() ? [0] : $selectedSubjectIds)
+                ->where('is_in_pool', true)
+                ->where('pool_reason', 'auto')
+                ->delete();
+
+            $staleFlows = StudentFlow::query()
+                ->with('subject')
+                ->whereHas('groups', fn ($query) => $query->whereKey($group->id))
+                ->whereNotIn('subject_id', $selectedSubjectIds->isEmpty() ? [0] : $selectedSubjectIds)
+                ->get();
+            foreach ($staleFlows as $flow) {
+                if ($flow->subject === null) {
+                    continue;
+                }
+
+                $flowResult = $this->reconcileFlowEntries(
+                    $group,
+                    $flow->subject,
+                    ['coverage_type' => 'lecture', 'hours' => 0, 'teacher' => null, 'student_flow_id' => $flow->id],
+                    $flow,
+                    $academicYear,
+                    $semesterType,
+                );
+                $result['pooled'] += $flowResult['pooled'];
+                $result['removed'] += $flowResult['removed'];
+            }
+
+            foreach ($curriculumSubjects as $curriculumSubject) {
+                $subject = $curriculumSubject->subject;
+                $hourValues = $curriculumSubject->hourValues();
+                $auditoriumHours = $hourValues['auditorium_hours'];
+                $parts = $this->lessonParts($subject, $group, $semesterType, $academicYear, $hourValues);
+                $plannedHours = array_sum(array_column($parts, 'hours'));
+
+                if ($plannedHours < $auditoriumHours) {
+                    $parts[] = [
+                        'coverage_type' => null,
+                        'hours' => $auditoriumHours - $plannedHours,
+                        'teacher' => null,
+                        'student_flow_id' => null,
+                    ];
+                }
+
+                $subjectEntries = [];
+                foreach ($parts as $part) {
+                    if ($part['student_flow_id'] !== null) {
+                        $flow = StudentFlow::query()->findOrFail($part['student_flow_id']);
+                        $result['pooled'] += $this->poolIndividualFlowEntries(
+                            $flow,
+                            $subject,
+                            $part['coverage_type'],
+                            $academicYear,
+                            $semesterType,
+                        );
+                        $flowResult = $this->reconcileFlowEntries(
+                            $group,
+                            $subject,
+                            $part,
+                            $flow,
+                            $academicYear,
+                            $semesterType,
+                        );
+                        array_push($subjectEntries, ...$flowResult['entries']);
+                        $result['added'] += $flowResult['added'];
+                        $result['pooled'] += $flowResult['pooled'];
+                        $result['removed'] += $flowResult['removed'];
+                        $result['updated'] += $flowResult['updated'];
+                        if ($flowResult['updated'] > 0) {
+                            foreach ($flowResult['entries'] as $entry) {
+                                if ($entry->is_in_pool) {
+                                    continue;
+                                }
+                                foreach ($this->conflicts($entry) as $conflict) {
+                                    $result['warnings'][] = ($entry->subject?->name ?? $subject->name).': '.$conflict;
+                                }
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    $entries = TimetableEntry::query()
+                        ->where('group_id', $group->id)
+                        ->where('subject_id', $subject->id)
+                        ->where('academic_year', $academicYear)
+                        ->where('semester_type', $semesterType)
+                        ->whereNull('student_flow_id')
+                        ->when(
+                            $part['coverage_type'] === null,
+                            fn ($query) => $query->whereNull('coverage_type'),
+                            fn ($query) => $query->where('coverage_type', $part['coverage_type']),
+                        )
+                        ->orderByDesc('locked')
+                        ->orderBy('is_in_pool')
+                        ->orderBy('cycle_week')
+                        ->orderBy('weekday_no')
+                        ->orderBy('start_time')
+                        ->orderBy('id')
+                        ->get();
+                    foreach ($entries as $entry) {
+                        $assignedTeacherId = $part['coverage_type'] === null ? $entry->teacher_id : $part['teacher']?->id;
+                        $teacherHasChanged = $entry->teacher_id !== null && $assignedTeacherId !== null
+                            ? (int) $entry->teacher_id !== (int) $assignedTeacherId
+                            : $entry->teacher_id !== $assignedTeacherId;
+                        if ($teacherHasChanged) {
+                            $entry->teacher_id = $assignedTeacherId;
+                            $entry->save();
+                            $result['updated']++;
+                            if (! $entry->is_in_pool) {
+                                foreach ($this->conflicts($entry) as $conflict) {
+                                    $result['warnings'][] = $subject->name.': '.$conflict;
+                                }
+                            }
+                        }
+                    }
+
+                    $placedEntries = $entries->where('is_in_pool', false)->values();
+                    $poolEntries = $entries->where('is_in_pool', true)->values();
+                    $lockedPoolEntries = $poolEntries->where('locked', true)->values();
+                    $manualPoolEntries = $poolEntries
+                        ->filter(fn (TimetableEntry $entry): bool => ! $entry->locked && $entry->pool_reason !== 'auto')
+                        ->values();
+                    $automaticPoolEntries = $poolEntries
+                        ->filter(fn (TimetableEntry $entry): bool => ! $entry->locked && $entry->pool_reason === 'auto')
+                        ->values();
+                    $targetCycleHours = $part['hours'] / self::COURSE_LENGTH_WEEKS * self::CYCLE_LENGTH_WEEKS;
+                    $placedCycleHours = (float) $placedEntries->sum('duration_hours');
+                    $lockedPoolHours = (float) $lockedPoolEntries->sum('duration_hours');
+                    $remainingManualHours = max(0, $targetCycleHours - $placedCycleHours - $lockedPoolHours);
+                    if ($remainingManualHours < 1) {
+                        foreach ($manualPoolEntries as $manualPoolEntry) {
+                            $manualPoolEntry->delete();
+                            $result['removed']++;
+                        }
+                        $manualPoolEntries = collect();
+                    }
+
+                    $manualPoolHours = (float) $manualPoolEntries->sum('duration_hours');
+                    $remainingAutomaticHours = max(0, $remainingManualHours - $manualPoolHours);
+                    $maximumBlockHours = max(array_column($this->defaultTimeRanges(), 'duration_hours'));
+                    $neededAutomaticCount = (int) ceil(
+                        floor($remainingAutomaticHours + 0.0001) / $maximumBlockHours,
+                    );
+                    $retainedAutomaticEntries = $automaticPoolEntries->take($neededAutomaticCount)->values();
+                    $retainedPoolEntries = $lockedPoolEntries
+                        ->concat($manualPoolEntries)
+                        ->concat($retainedAutomaticEntries)
+                        ->values();
+
+                    foreach ($automaticPoolEntries->slice($neededAutomaticCount) as $excessEntry) {
+                        $excessEntry->delete();
+                        $result['removed']++;
+                    }
+
+                    while ($retainedAutomaticEntries->count() < $neededAutomaticCount) {
+                        $pendingEntry = $this->generatedEntry($group, $subject, $part, $academicYear, $semesterType);
+                        $preferredPeriod = ['morning', 'afternoon', 'evening'][$poolPeriodIndex++ % 3];
+                        $range = collect($this->defaultTimeRanges())
+                            ->first(fn (array $candidateRange): bool => $this->timePeriod($candidateRange['start_time']) === $preferredPeriod);
+                        $range ??= $this->defaultTimeRanges()[0];
+                        $pendingEntry->fill([
+                            'cycle_week' => 1,
+                            'weekday_no' => 1,
+                            'start_time' => $range['start_time'],
+                            'end_time' => $range['end_time'],
+                            'duration_hours' => $maximumBlockHours,
+                            'is_in_pool' => true,
+                            'pool_reason' => 'auto',
+                        ]);
+                        $pendingEntry->save();
+                        $retainedAutomaticEntries->push($pendingEntry);
+                        $result['added']++;
+                    }
+
+                    $this->resizeAutomaticPoolEntries($retainedAutomaticEntries, $remainingAutomaticHours);
+                    $retainedPoolEntries = $lockedPoolEntries
+                        ->concat($manualPoolEntries)
+                        ->concat($retainedAutomaticEntries)
+                        ->values();
+                    array_push($subjectEntries, ...$placedEntries->all(), ...$retainedPoolEntries->all());
+                }
+
+                $this->assignWorkloadComponents($subjectEntries, max($auditoriumHours, $plannedHours));
+            }
+
+            $this->recordRevision($group, $academicYear, $semesterType, 'Презареждане на разписанието');
+            $this->saveScheduleInputSnapshot($group, $academicYear, $semesterType);
+        });
+
+        return $result;
+    }
+
+    /**
+     * @return array{copied:int, source_academic_year:string}
+     */
+    public function copyPreviousWinter(StudentGroup $group, string $targetAcademicYear): array
+    {
+        return $this->copyPreviousTerm($group, $targetAcademicYear, 'winter');
+    }
+
+    /**
+     * @return array{copied:int, source_academic_year:string}
+     */
+    public function copyPreviousTerm(StudentGroup $group, string $targetAcademicYear, string $semesterType): array
+    {
+        $sourceAcademicYear = $this->previousAcademicYear($targetAcademicYear);
+
+        return DB::transaction(function () use ($group, $targetAcademicYear, $sourceAcademicYear, $semesterType): array {
+            $targetEntries = TimetableEntry::query()
+                ->where('group_id', $group->id)
+                ->whereNull('student_flow_id')
+                ->where('academic_year', $targetAcademicYear)
+                ->where('semester_type', $semesterType)
+                ->get();
+            if ($targetEntries->contains(
+                fn (TimetableEntry $entry): bool => ! $entry->is_in_pool || $entry->locked || $entry->pool_reason !== 'auto',
+            )) {
+                throw ValidationException::withMessages([
+                    'schedule' => 'В целевото разписание вече има поставени или ръчно редактирани занятия. Премахнете ги или изберете друга учебна година.',
+                ]);
+            }
+            $targetEntries->each(fn (TimetableEntry $entry) => $entry->delete());
+            TimetableEntry::query()
+                ->whereHas('studentFlow.groups', fn ($groupsQuery) => $groupsQuery->whereKey($group->id))
+                ->where('academic_year', $targetAcademicYear)
+                ->where('semester_type', $semesterType)
+                ->where('is_in_pool', true)
+                ->where('pool_reason', 'auto')
+                ->where('locked', false)
+                ->delete();
+
+            $sourceEntries = TimetableEntry::query()
+                ->where(function ($query) use ($group): void {
+                    $query->where('group_id', $group->id)
+                        ->orWhereHas('studentFlow.groups', fn ($groupsQuery) => $groupsQuery->whereKey($group->id));
+                })
+                ->where('academic_year', $sourceAcademicYear)
+                ->where('semester_type', $semesterType)
+                ->orderBy('cycle_week')
+                ->orderBy('weekday_no')
+                ->orderBy('start_time')
+                ->get();
+
+            $semesterParity = $semesterType === 'winter' ? 1 : 0;
+            $curriculumSubjects = $group->curriculum_version_id === null
+                ? collect()
+                : CurriculumSubject::query()
+                    ->with('subject')
+                    ->where('curriculum_version_id', $group->curriculum_version_id)
+                    ->where('course_year', $group->course_year)
+                    ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+                    ->where('is_selected', true)
+                    ->get()
+                    ->keyBy('subject_id');
+
+            $copied = 0;
+            foreach ($sourceEntries as $sourceEntry) {
+                if ($sourceEntry->student_flow_id !== null && TimetableEntry::query()
+                    ->where('student_flow_id', $sourceEntry->student_flow_id)
+                    ->where('academic_year', $targetAcademicYear)
+                    ->where('semester_type', $semesterType)
+                    ->exists()) {
+                    continue;
+                }
+
+                $currentPart = null;
+                if ($sourceEntry->subject_id !== null) {
+                    $curriculumSubject = $curriculumSubjects->get($sourceEntry->subject_id);
+                    if ($curriculumSubject?->subject === null) {
+                        continue;
+                    }
+
+                    $hourValues = $curriculumSubject->hourValues();
+                    $currentParts = $this->lessonParts(
+                        $curriculumSubject->subject,
+                        $group,
+                        $semesterType,
+                        $targetAcademicYear,
+                        $hourValues,
+                    );
+                    $plannedHours = array_sum(array_column($currentParts, 'hours'));
+                    if ($plannedHours < $hourValues['auditorium_hours']) {
+                        $currentParts[] = [
+                            'coverage_type' => null,
+                            'hours' => $hourValues['auditorium_hours'] - $plannedHours,
+                            'teacher' => null,
+                            'student_flow_id' => null,
+                        ];
+                    }
+                    $currentPart = collect($currentParts)->first(
+                        fn (array $part): bool => $part['coverage_type'] === $sourceEntry->coverage_type
+                            && $part['student_flow_id'] === $sourceEntry->student_flow_id,
+                    );
+                    if ($currentPart === null) {
+                        continue;
+                    }
+                }
+
+                $entry = $sourceEntry->replicate();
+                $entry->academic_year = $targetAcademicYear;
+                if ($entry->student_flow_id === null) {
+                    $entry->group_id = $group->id;
+                }
+                if ($currentPart !== null) {
+                    $entry->teacher_id = $currentPart['teacher']?->id;
+                }
+
+                if (! $entry->is_in_pool && ($conflicts = $this->conflicts($entry, true)) !== []) {
+                    $entry->is_in_pool = true;
+                    $entry->pool_reason = 'auto';
+                }
+
+                $entry->save();
+                $copied++;
+            }
+
+            $sourceNote = ScheduleNote::query()
+                ->where('group_id', $group->id)
+                ->where('academic_year', $sourceAcademicYear)
+                ->where('semester_type', $semesterType)
+                ->value('note');
+            if ($sourceNote !== null) {
+                ScheduleNote::query()->firstOrCreate(
+                    [
+                        'group_id' => $group->id,
+                        'academic_year' => $targetAcademicYear,
+                        'semester_type' => $semesterType,
+                    ],
+                    ['note' => $sourceNote],
+                );
+            }
+
+            $this->refreshForGroup($group, $targetAcademicYear, $semesterType);
+            $semesterLabel = $semesterType === 'winter' ? 'зимно' : 'лятно';
+            $this->recordRevision($group, $targetAcademicYear, $semesterType, 'Копиране на предишно '.$semesterLabel.' разписание');
+
+            return [
+                'copied' => $copied,
+                'source_academic_year' => $sourceAcademicYear,
             ];
         });
     }
@@ -94,42 +496,55 @@ class ScheduleService
             ->where('curriculum_version_id', $group->curriculum_version_id)
             ->where('course_year', $group->course_year)
             ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+            ->where('is_selected', true)
             ->orderBy('semester_no')
             ->get();
         $curriculumSubjects = $curriculumSubjects
             ->sortBy(fn (CurriculumSubject $curriculumSubject): array => [
-                $this->estimatedSessionCount($curriculumSubject->subject) === 5 ? 0 : 1,
-                -$this->estimatedSessionCount($curriculumSubject->subject),
+                $this->estimatedSessionCount($curriculumSubject->hourValues()) === 5 ? 0 : 1,
+                -$this->estimatedSessionCount($curriculumSubject->hourValues()),
                 $curriculumSubject->semester_no,
             ])
             ->values();
+        $timeRanges = $this->defaultTimeRanges();
+        $minimumSessionHours = min(array_column($timeRanges, 'duration_hours'));
 
         $entries = [];
         $unscheduled = [];
         $warnings = [];
         $analysis = [];
         $pairedPeriodIndex = 0;
+        $poolPeriodIndex = 0;
 
-        DB::transaction(function () use ($group, $academicYear, $semesterType, $curriculumSubjects, $recordRevision, $pairedGroupId, $pairedRotation, &$pairedPeriodIndex, &$entries, &$unscheduled, &$warnings, &$analysis): void {
+        DB::transaction(function () use ($group, $academicYear, $semesterType, $curriculumSubjects, $timeRanges, $minimumSessionHours, $recordRevision, $pairedGroupId, $pairedRotation, &$pairedPeriodIndex, &$poolPeriodIndex, &$entries, &$unscheduled, &$warnings, &$analysis): void {
             TimetableEntry::query()
                 ->where('group_id', $group->id)
                 ->where('academic_year', $academicYear)
                 ->where('semester_type', $semesterType)
                 ->whereNull('student_flow_id')
                 ->where('locked', false)
+                ->where('is_in_pool', false)
+                ->delete();
+            TimetableEntry::query()
+                ->where('group_id', $group->id)
+                ->where('academic_year', $academicYear)
+                ->where('semester_type', $semesterType)
+                ->where('is_in_pool', true)
+                ->where('pool_reason', 'auto')
                 ->delete();
 
             foreach ($curriculumSubjects as $curriculumSubject) {
                 $subject = $curriculumSubject->subject;
-                $auditoriumHours = (int) $subject->auditorium_hours;
-                $lessonParts = $this->lessonParts($subject, $group, $semesterType, $academicYear);
+                $hourValues = $curriculumSubject->hourValues();
+                $auditoriumHours = $hourValues['auditorium_hours'];
+                $lessonParts = $this->lessonParts($subject, $group, $semesterType, $academicYear, $hourValues);
                 $plannedHours = array_sum(array_column($lessonParts, 'hours'));
 
-                if ($auditoriumHours < 1 && $plannedHours < 1 && (int) $subject->self_study_hours < 1) {
+                if ($auditoriumHours < 1 && $plannedHours < 1) {
                     $unscheduled[] = [
                         'subject' => $subject->name,
                         'reason' => 'Не са зададени аудиторни часове, лекции или упражнения.',
-                        'suggestion' => 'Проверете часа̀та на дисциплината или добавете занятията ръчно.',
+                        'suggestion' => 'Проверете часовете на дисциплината или добавете занятията ръчно.',
                     ];
 
                     continue;
@@ -142,22 +557,6 @@ class ScheduleService
                         'teacher' => null,
                         'student_flow_id' => null,
                     ];
-                }
-
-                $selfStudyHours = (int) $subject->self_study_hours;
-                if ($selfStudyHours > 0) {
-                    if ($lessonParts === []) {
-                        $lessonParts[] = [
-                            'coverage_type' => null,
-                            'hours' => $selfStudyHours,
-                            'teacher' => null,
-                            'student_flow_id' => null,
-                        ];
-                    } else {
-                        $hoursByPart = array_column($lessonParts, 'hours');
-                        $largestPart = array_search(max($hoursByPart), $hoursByPart, true);
-                        $lessonParts[$largestPart]['hours'] += $selfStudyHours;
-                    }
                 }
 
                 $lockedEntries = TimetableEntry::query()
@@ -203,19 +602,70 @@ class ScheduleService
                 $subjectCycleWeek = null;
                 $lastScheduledDay = null;
                 $subjectTimeRange = null;
-                $unableToPlace = false;
-                foreach ($lessonParts as $part) {
-                    $sessions = (int) ceil($part['hours'] / 20);
+                $subjectScheduleEntries = [];
+                foreach ($lessonParts as $partIndex => $part) {
+                    if ($part['student_flow_id'] !== null) {
+                        $flow = StudentFlow::query()->findOrFail($part['student_flow_id']);
+                        $this->poolIndividualFlowEntries($flow, $subject, $part['coverage_type'], $academicYear, $semesterType);
+                        $flowResult = $this->reconcileFlowEntries(
+                            $group,
+                            $subject,
+                            $part,
+                            $flow,
+                            $academicYear,
+                            $semesterType,
+                        );
+                        array_push($subjectScheduleEntries, ...$flowResult['entries']);
+                        if ($flowResult['added'] > 0) {
+                            $unscheduled[] = [
+                                'subject' => $subject->name.' · '.$flow->name,
+                                'reason' => 'Общият поток е добавен във временния пул за ръчно поставяне.',
+                                'suggestion' => 'Поставете потока на свободно място; той ще се показва по едно и също време във всички участващи групи.',
+                            ];
+                        }
 
-                    $alreadyScheduled = $part['student_flow_id'] === null ? 0 : TimetableEntry::query()
-                        ->where('student_flow_id', $part['student_flow_id'])
+                        continue;
+                    }
+
+                    $existingPartEntries = TimetableEntry::query()
                         ->where('subject_id', $subject->id)
                         ->where('academic_year', $academicYear)
                         ->where('semester_type', $semesterType)
-                        ->count();
+                        ->where('coverage_type', $part['coverage_type'])
+                        ->when(
+                            $part['student_flow_id'] === null,
+                            fn ($query) => $query->where('group_id', $group->id)->whereNull('student_flow_id'),
+                            fn ($query) => $query->where('student_flow_id', $part['student_flow_id']),
+                        )
+                        ->get();
+                    $session = $existingPartEntries->count();
+                    $scheduledPartHours = $existingPartEntries->sum('duration_hours') * self::COURSE_LENGTH_WEEKS / self::CYCLE_LENGTH_WEEKS;
+                    $maximumSessions = $session + (int) ceil(
+                        max(0, $part['hours'] - $scheduledPartHours) / ($minimumSessionHours * self::COURSE_LENGTH_WEEKS / self::CYCLE_LENGTH_WEEKS),
+                    );
 
-                    for ($session = $alreadyScheduled; $session < $sessions; $session++) {
+                    while ($scheduledPartHours < $part['hours'] && $session < $maximumSessions) {
                         $candidate = $this->generatedEntry($group, $subject, $part, $academicYear, $semesterType);
+                        $remainingCycleHours = max(
+                            0,
+                            ($part['hours'] - $scheduledPartHours)
+                                * self::CYCLE_LENGTH_WEEKS / self::COURSE_LENGTH_WEEKS,
+                        );
+                        $durationHours = min(
+                            max(array_column($timeRanges, 'duration_hours')),
+                            (int) floor($remainingCycleHours + 0.0001),
+                        );
+                        if ($durationHours < 1) {
+                            $warnings[] = [
+                                'subject' => $subject->name,
+                                'reason' => 'Остават по-малко от един цял учебен час за разпределяне.',
+                                'suggestion' => 'Проверете аудиторните часове в учебния план или добавете занятието ръчно.',
+                            ];
+
+                            break;
+                        }
+
+                        $partTimeRanges = $this->timeRangesForDuration($timeRanges, $durationHours);
                         $pairedEntry = $pairedGroupId === null
                             ? null
                             : $this->pairedEntryFor($candidate, $pairedGroupId, $academicYear, $semesterType, $session);
@@ -223,6 +673,9 @@ class ScheduleService
                         if ($pairedRotation && $pairedGroupId === null) {
                             $preferredPeriod = $pairedPeriodIndex % 2 === 0 ? 'morning' : 'afternoon';
                             $pairedPeriodIndex++;
+                        } elseif ($pairedEntry === null) {
+                            $preferredPeriod = ['morning', 'afternoon', 'evening'][$poolPeriodIndex % 3];
+                            $poolPeriodIndex++;
                         }
                         $placement = $this->chooseTimeRange(
                             $candidate,
@@ -230,6 +683,7 @@ class ScheduleService
                             $lastScheduledDay,
                             $pairedEntry,
                             $preferredPeriod,
+                            $partTimeRanges,
                         );
                         $subjectCycleWeek ??= $placement['cycle_week'];
                         $candidate->fill($placement);
@@ -245,18 +699,9 @@ class ScheduleService
                             'cycle_week' => $placement['cycle_week'],
                             'weekday_no' => $placement['weekday_no'],
                             'room_id' => $this->availableRoom($subject, $group, $candidate, $placement),
+                            'is_in_pool' => true,
+                            'pool_reason' => 'auto',
                         ]);
-                        $slotConflicts = $this->conflicts($candidate, true);
-                        if ($slotConflicts !== []) {
-                            $unscheduled[] = [
-                                'subject' => $subject->name,
-                                'reason' => 'Не е намерен свободен блок без засичане: '.implode(' ', $slotConflicts),
-                                'suggestion' => 'Добавете занятието ръчно или освободете подходящ блок.',
-                            ];
-                            $unableToPlace = true;
-
-                            break;
-                        }
                         if ($candidate->teacher_id === null) {
                             $warnings[] = [
                                 'subject' => $subject->name,
@@ -273,26 +718,22 @@ class ScheduleService
                         }
                         $candidate->save();
                         $entries[] = $candidate;
+                        $subjectScheduleEntries[] = $candidate;
                         $days[] = $candidate->weekday_no;
                         $lastScheduledDay = $candidate->weekday_no;
                         $scheduledHours += $candidate->duration_hours * self::COURSE_LENGTH_WEEKS / self::CYCLE_LENGTH_WEEKS;
+                        $scheduledPartHours += $candidate->duration_hours * self::COURSE_LENGTH_WEEKS / self::CYCLE_LENGTH_WEEKS;
+                        $session++;
                     }
 
-                    if ($unableToPlace) {
-                        break;
-                    }
                 }
-
-                $effectiveSelfStudy = $selfStudyHours + max(
-                    0,
-                    (int) $scheduledHours - max($auditoriumHours, $plannedHours) - $selfStudyHours,
-                );
+                $this->assignWorkloadComponents($subjectScheduleEntries, max($auditoriumHours, $plannedHours));
 
                 $analysis[] = [
                     'subject' => $subject->name,
                     'auditorium_hours' => $auditoriumHours,
                     'scheduled_hours' => (int) $scheduledHours,
-                    'self_study_hours' => $effectiveSelfStudy,
+                    'self_study_hours' => $hourValues['self_study_hours'],
                     'cycle_week' => $subjectCycleWeek,
                     'period' => match (true) {
                         $subjectTimeRange === null => null,
@@ -306,6 +747,7 @@ class ScheduleService
 
             if ($recordRevision) {
                 $this->recordRevision($group, $academicYear, $semesterType, 'Автоматично генериране');
+                $this->saveScheduleInputSnapshot($group, $academicYear, $semesterType);
             }
         });
 
@@ -387,7 +829,6 @@ class ScheduleService
 
         foreach ($entries as $entry) {
             $subjectName = $entry->subject?->name ?? $entry->custom_subject_name ?? 'Занятие';
-
             if ($entry->teacher_id === null) {
                 $warnings[] = [
                     'subject' => $subjectName,
@@ -395,13 +836,22 @@ class ScheduleService
                     'suggestion' => 'Задайте преподавател от редакцията на занятието.',
                 ];
             }
-
             if ($entry->room_id === null) {
                 $warnings[] = [
                     'subject' => $subjectName,
                     'reason' => 'Няма зададена зала.',
                     'suggestion' => 'Задайте зала от редакцията на занятието.',
                 ];
+            }
+
+            if ($entry->is_in_pool) {
+                $warnings[] = [
+                    'subject' => $subjectName,
+                    'reason' => 'Занятието е във временния пул и не е разпределено в разписанието.',
+                    'suggestion' => 'Преместете го от пула в подходящ свободен блок.',
+                ];
+
+                continue;
             }
 
             foreach ($this->conflicts($entry) as $conflict) {
@@ -412,6 +862,7 @@ class ScheduleService
                 ];
             }
         }
+        $entries = $entries->reject(fn (TimetableEntry $entry): bool => $entry->is_in_pool)->values();
 
         $semesterParity = $semesterType === 'winter' ? 1 : 0;
         $curriculumSubjects = CurriculumSubject::query()
@@ -419,6 +870,7 @@ class ScheduleService
             ->where('curriculum_version_id', $group->curriculum_version_id)
             ->where('course_year', $group->course_year)
             ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+            ->where('is_selected', true)
             ->get();
 
         $processedSubjectIds = [];
@@ -430,9 +882,10 @@ class ScheduleService
             $processedSubjectIds[$subject->id] = true;
 
             $subjectEntries = $entries->where('subject_id', $subject->id);
-            $auditoriumHours = (int) $subject->auditorium_hours;
-            $plannedHours = (int) $subject->lecture_hours + (int) $subject->exercise_hours;
-            $requiredHours = max($auditoriumHours, $plannedHours) + (int) $subject->self_study_hours;
+            $hourValues = $curriculumSubject->hourValues();
+            $auditoriumHours = $hourValues['auditorium_hours'];
+            $plannedHours = $hourValues['lecture_hours'] + $hourValues['exercise_hours'];
+            $requiredHours = max($auditoriumHours, $plannedHours);
             $scheduledHours = $subjectEntries->sum('duration_hours') * self::COURSE_LENGTH_WEEKS / self::CYCLE_LENGTH_WEEKS;
 
             if ($requiredHours > 0 && $subjectEntries->isEmpty()) {
@@ -454,16 +907,12 @@ class ScheduleService
             }
 
             if ($scheduledHours > $requiredHours) {
-                $addedSelfStudyHours = (int) $scheduledHours - $requiredHours;
-                $subject->update([
-                    'self_study_hours' => (int) $subject->self_study_hours + $addedSelfStudyHours,
-                ]);
                 $warnings[] = [
                     'subject' => $subject->name,
-                    'reason' => 'Към самоподготовката на дисциплината са добавени '.$addedSelfStudyHours.' ч.',
-                    'suggestion' => 'Промяната е записана в учебния каталог.',
+                    'reason' => 'Разпределени са '.$scheduledHours.' ч. при '.$requiredHours
+                        .' планирани аудиторни часа ('.($scheduledHours - $requiredHours).' ч. над плана).',
+                    'suggestion' => 'Проверете дали има излишни занятия в разписанието.',
                 ];
-                $requiredHours = (int) $scheduledHours;
             }
 
             if ($scheduledHours < $requiredHours) {
@@ -493,6 +942,7 @@ class ScheduleService
             ->whereIn('teacher_id', $teacherIds)
             ->where('academic_year', $academicYear)
             ->where('semester_type', $semesterType)
+            ->where('is_in_pool', false)
             ->get();
         foreach ($teacherScheduleEntries->groupBy('teacher_id') as $teacherEntries) {
             foreach ($teacherEntries->groupBy(fn (TimetableEntry $entry): string => $entry->cycle_week.'-'.$entry->weekday_no) as $dayEntries) {
@@ -514,34 +964,103 @@ class ScheduleService
             ->all();
     }
 
-    /** @param array{cycle_week:int, weekday_no:int, start_time:string, end_time:string, duration_hours:int, teacher_id:int|null, room_id:int|null, locked:bool, custom_subject_name?:string|null, note?:string|null} $data */
+    /**
+     * @param  array{
+     *     cycle_week:int,
+     *     weekday_no:int,
+     *     day_part?:string,
+     *     start_time:string,
+     *     end_time:string,
+     *     duration_hours:int,
+     *     teacher_id:int|null,
+     *     room_id:int|null,
+     *     locked:bool,
+     *     custom_subject_name?:string|null,
+     *     note?:string|null,
+     *     is_in_pool?:bool
+     * }  $data
+     */
     public function moveEntry(TimetableEntry $entry, array $data): TimetableEntry
     {
         return DB::transaction(function () use ($entry, $data): TimetableEntry {
             $candidate = clone $entry;
+            $wasInPool = (bool) $entry->is_in_pool;
+            $previousPoolReason = $entry->pool_reason;
             $previousTeacherId = $entry->teacher_id;
             $previousCoverageType = $entry->coverage_type;
+            $previousFlowId = $entry->student_flow_id;
             $changes = [
                 'teacher_id' => $data['teacher_id'],
                 'room_id' => $data['room_id'],
                 'cycle_week' => $data['cycle_week'],
                 'weekday_no' => $data['weekday_no'],
+                'day_part' => $data['day_part'] ?? $entry->day_part ?? $this->timePeriod($entry->start_time),
                 'start_time' => $data['start_time'],
                 'end_time' => $data['end_time'],
                 'duration_hours' => $data['duration_hours'],
                 'locked' => $data['locked'],
             ];
-            foreach (['coverage_type', 'student_flow_id', 'custom_subject_name', 'note'] as $optionalField) {
+            foreach (['coverage_type', 'student_flow_id', 'custom_subject_name', 'note', 'is_in_pool'] as $optionalField) {
                 if (array_key_exists($optionalField, $data)) {
                     $changes[$optionalField] = $data[$optionalField];
                 }
             }
             $candidate->fill($changes);
+            if (array_key_exists('is_in_pool', $changes) && ! (bool) $candidate->is_in_pool) {
+                $candidate->pool_reason = null;
+            }
 
-            $this->assertNoConflicts($candidate);
+            if (! $candidate->is_in_pool) {
+                $this->assertNoConflicts($candidate);
+            }
 
             $entry->fill($candidate->getAttributes());
             $entry->save();
+            if ($previousFlowId !== $entry->student_flow_id && $entry->subject_id !== null) {
+                if ($previousFlowId !== null) {
+                    $previousFlow = StudentFlow::query()->findOrFail($previousFlowId);
+                    $this->reconcileFlowEntries(
+                        $entry->group,
+                        $entry->subject,
+                        [
+                            'coverage_type' => $previousCoverageType,
+                            'hours' => 0,
+                            'teacher' => $entry->teacher,
+                            'student_flow_id' => $previousFlowId,
+                        ],
+                        $previousFlow,
+                        $entry->academic_year,
+                        $entry->semester_type,
+                    );
+                }
+                if ($entry->student_flow_id !== null) {
+                    $flow = StudentFlow::query()->findOrFail($entry->student_flow_id);
+                    $this->poolIndividualFlowEntries(
+                        $flow,
+                        $entry->subject,
+                        $entry->coverage_type,
+                        $entry->academic_year,
+                        $entry->semester_type,
+                    );
+                    $this->reconcileFlowEntries(
+                        $entry->group,
+                        $entry->subject,
+                        [
+                            'coverage_type' => $entry->coverage_type,
+                            'hours' => 0,
+                            'teacher' => $entry->teacher,
+                            'student_flow_id' => $flow->id,
+                        ],
+                        $flow,
+                        $entry->academic_year,
+                        $entry->semester_type,
+                    );
+                }
+            }
+
+            if ($entry->subject_id !== null) {
+                $this->reconcileAutomaticPoolBlocks($entry);
+            }
 
             if (
                 $previousTeacherId !== $entry->teacher_id
@@ -565,13 +1084,20 @@ class ScheduleService
                 foreach ($relatedEntries as $relatedEntry) {
                     $relatedCandidate = clone $relatedEntry;
                     $relatedCandidate->teacher_id = $entry->teacher_id;
-                    $this->assertNoConflicts($relatedCandidate);
+                    if (! $relatedCandidate->is_in_pool) {
+                        $this->assertNoConflicts($relatedCandidate);
+                    }
                     $relatedEntry->teacher_id = $entry->teacher_id;
                     $relatedEntry->save();
                 }
             }
 
             $this->syncTeacherAssignment($entry, $previousTeacherId, $previousCoverageType);
+            $autoPlacement = ['placed' => 0, 'remaining' => 0];
+            if ($wasInPool && ! $entry->is_in_pool && $previousPoolReason === 'auto' && $entry->subject_id !== null) {
+                $autoPlacement = $this->placeRemainingAutomaticBlocks($entry);
+                $this->reconcileAutomaticPoolBlocks($entry);
+            }
             $this->recordRevision(
                 $entry->group,
                 $entry->academic_year,
@@ -579,8 +1105,303 @@ class ScheduleService
                 'Ръчна редакция',
             );
 
+            $entry->refresh();
+            $entry->setAttribute('auto_placed_count', $autoPlacement['placed']);
+            $entry->setAttribute('auto_pending_count', $autoPlacement['remaining']);
+
+            return $entry;
+        });
+    }
+
+    public function parkEntry(TimetableEntry $entry, string $revisionReason = 'Временно преместено в пул'): TimetableEntry
+    {
+        return DB::transaction(function () use ($entry, $revisionReason): TimetableEntry {
+            $entry->update([
+                'is_in_pool' => true,
+                'pool_reason' => 'manual',
+                'locked' => false,
+            ]);
+            $this->reconcileAutomaticPoolBlocks($entry);
+            $this->recordRevision($entry->group, $entry->academic_year, $entry->semester_type, $revisionReason);
+
             return $entry->refresh();
         });
+    }
+
+    /**
+     * Distribute planned auditorium hours across generated blocks.
+     *
+     * @param  array<int, TimetableEntry>  $entries
+     */
+    private function assignWorkloadComponents(array $entries, int $auditoriumHours): void
+    {
+        if ($entries === []) {
+            return;
+        }
+
+        $capacityPerCycle = array_sum(array_map(
+            fn (TimetableEntry $entry): int => (int) $entry->duration_hours,
+            $entries,
+        ));
+        if ($capacityPerCycle < 1) {
+            return;
+        }
+
+        $auditoriumPerCycle = min($auditoriumHours / 5, $capacityPerCycle);
+        $remainingAuditorium = $auditoriumPerCycle;
+        $remainingCapacity = $capacityPerCycle;
+
+        foreach ($entries as $index => $entry) {
+            $capacity = (float) $entry->duration_hours;
+            $share = max(0, $index === array_key_last($entries)
+                ? min($capacity, $remainingAuditorium)
+                : min($capacity, round($remainingAuditorium * $capacity / $remainingCapacity, 2)));
+            $entry->update([
+                'auditorium_hours' => round($share, 2),
+            ]);
+            $remainingAuditorium -= $share;
+            $remainingCapacity -= $capacity;
+        }
+    }
+
+    /**
+     * @param  Collection<int, TimetableEntry>  $entries
+     */
+    private function resizeAutomaticPoolEntries(Collection $entries, float $remainingCycleHours): void
+    {
+        $maximumBlockHours = max(array_column($this->defaultTimeRanges(), 'duration_hours'));
+        $remainingWholeHours = (int) floor($remainingCycleHours + 0.0001);
+
+        foreach ($entries as $entry) {
+            if ($remainingWholeHours < 1) {
+                break;
+            }
+
+            $durationHours = min($maximumBlockHours, $remainingWholeHours);
+            $endTime = $this->endTimeForTeachingHours($entry->start_time, $durationHours);
+            if ($endTime === null) {
+                continue;
+            }
+
+            $entry->update([
+                'end_time' => $endTime,
+                'duration_hours' => $durationHours,
+            ]);
+            $remainingWholeHours -= $durationHours;
+        }
+    }
+
+    private function reconcileAutomaticPoolBlocks(TimetableEntry $reference): void
+    {
+        if ($reference->subject_id === null || ! in_array($reference->coverage_type, ['lecture', 'exercise', null], true)) {
+            return;
+        }
+
+        $group = $reference->group;
+        if ($group === null || $group->curriculum_version_id === null) {
+            return;
+        }
+
+        $curriculumSubject = CurriculumSubject::query()
+            ->where('curriculum_version_id', $group->curriculum_version_id)
+            ->where('course_year', $group->course_year)
+            ->where('subject_id', $reference->subject_id)
+            ->whereRaw('semester_no % 2 = ?', [$reference->semester_type === 'winter' ? 1 : 0])
+            ->where('is_selected', true)
+            ->first();
+        if ($curriculumSubject === null) {
+            return;
+        }
+
+        $hourValues = $curriculumSubject->hourValues();
+        $plannedCoverageHours = match ($reference->coverage_type) {
+            'lecture' => $hourValues['lecture_hours'],
+            'exercise' => $hourValues['exercise_hours'],
+            default => max(
+                0,
+                $hourValues['auditorium_hours'] - $hourValues['lecture_hours'] - $hourValues['exercise_hours'],
+            ),
+        };
+        if ($plannedCoverageHours < 1) {
+            return;
+        }
+
+        $relatedEntries = TimetableEntry::query()
+            ->where('subject_id', $reference->subject_id)
+            ->where('academic_year', $reference->academic_year)
+            ->where('semester_type', $reference->semester_type)
+            ->where('coverage_type', $reference->coverage_type)
+            ->when(
+                $reference->student_flow_id !== null,
+                fn (Builder $query) => $query->where('student_flow_id', $reference->student_flow_id),
+                fn (Builder $query) => $query->where('group_id', $reference->group_id)->whereNull('student_flow_id'),
+            )
+            ->orderBy('id')
+            ->get();
+        $scheduledCycleHours = (float) $relatedEntries
+            ->where('is_in_pool', false)
+            ->sum('duration_hours');
+        $manualPoolCycleHours = (float) $relatedEntries
+            ->where('is_in_pool', true)
+            ->filter(fn (TimetableEntry $entry): bool => $entry->pool_reason !== 'auto')
+            ->sum('duration_hours');
+        $remainingCycleHours = max(
+            0,
+            $plannedCoverageHours * self::CYCLE_LENGTH_WEEKS / self::COURSE_LENGTH_WEEKS
+                - $scheduledCycleHours - $manualPoolCycleHours,
+        );
+        $automaticPoolEntries = $relatedEntries
+            ->where('is_in_pool', true)
+            ->where('pool_reason', 'auto')
+            ->values();
+        $poolPrototype = $automaticPoolEntries->first() ?? $reference;
+
+        foreach ($automaticPoolEntries as $poolEntry) {
+            $remainingWholeHours = (int) floor($remainingCycleHours + 0.0001);
+            if ($remainingWholeHours < 1) {
+                $poolEntry->delete();
+
+                continue;
+            }
+
+            $durationHours = min((int) $poolEntry->duration_hours, $remainingWholeHours);
+            $endTime = $this->endTimeForTeachingHours($poolEntry->start_time, $durationHours);
+            if ($endTime === null) {
+                continue;
+            }
+
+            $poolEntry->update([
+                'end_time' => $endTime,
+                'duration_hours' => $durationHours,
+            ]);
+            $remainingCycleHours -= $durationHours;
+        }
+
+        $maximumBlockHours = max(array_column($this->defaultTimeRanges(), 'duration_hours'));
+        while (($remainingWholeHours = (int) floor($remainingCycleHours + 0.0001)) > 0) {
+            $durationHours = min($maximumBlockHours, $remainingWholeHours);
+            $endTime = $this->endTimeForTeachingHours($poolPrototype->start_time, $durationHours);
+            if ($endTime === null) {
+                break;
+            }
+
+            $poolEntry = $poolPrototype->replicate();
+            $poolEntry->fill([
+                'start_time' => $poolPrototype->start_time,
+                'end_time' => $endTime,
+                'duration_hours' => $durationHours,
+                'auditorium_hours' => 0,
+                'is_in_pool' => true,
+                'pool_reason' => 'auto',
+                'locked' => false,
+            ]);
+            $poolEntry->save();
+            $remainingCycleHours -= $durationHours;
+        }
+
+        $subjectEntries = TimetableEntry::query()
+            ->where('subject_id', $reference->subject_id)
+            ->where('academic_year', $reference->academic_year)
+            ->where('semester_type', $reference->semester_type)
+            ->when(
+                $reference->student_flow_id !== null,
+                fn (Builder $query) => $query->where('student_flow_id', $reference->student_flow_id),
+                fn (Builder $query) => $query->where('group_id', $reference->group_id)->whereNull('student_flow_id'),
+            )
+            ->get()
+            ->all();
+        $this->assignWorkloadComponents(
+            $subjectEntries,
+            max(
+                $hourValues['auditorium_hours'],
+                $hourValues['lecture_hours'] + $hourValues['exercise_hours'],
+            ),
+        );
+    }
+
+    /**
+     * @return array{placed:int, remaining:int}
+     */
+    private function placeRemainingAutomaticBlocks(TimetableEntry $placedEntry): array
+    {
+        $pendingEntries = TimetableEntry::query()
+            ->where('subject_id', $placedEntry->subject_id)
+            ->where('coverage_type', $placedEntry->coverage_type)
+            ->where('academic_year', $placedEntry->academic_year)
+            ->where('semester_type', $placedEntry->semester_type)
+            ->where('is_in_pool', true)
+            ->where('pool_reason', 'auto')
+            ->when(
+                $placedEntry->student_flow_id !== null,
+                fn (Builder $query) => $query->where('student_flow_id', $placedEntry->student_flow_id),
+                fn (Builder $query) => $query->where('group_id', $placedEntry->group_id)->whereNull('student_flow_id'),
+            )
+            ->orderBy('id')
+            ->get();
+        $totalPending = $pendingEntries->count();
+        $lastSlot = (($placedEntry->cycle_week - 1) * count(self::WEEKDAYS)) + $placedEntry->weekday_no - 1;
+        $placed = 0;
+
+        foreach ($pendingEntries as $pendingEntry) {
+            $durationHours = (int) $pendingEntry->duration_hours;
+            $endTime = $durationHours === (int) $placedEntry->duration_hours
+                ? $placedEntry->end_time
+                : $this->endTimeForTeachingHours($placedEntry->start_time, $durationHours);
+
+            if ($endTime === null) {
+                continue;
+            }
+
+            for ($offset = 1; $offset <= self::CYCLE_LENGTH_WEEKS * count(self::WEEKDAYS); $offset++) {
+                $slot = ($lastSlot + $offset) % (self::CYCLE_LENGTH_WEEKS * count(self::WEEKDAYS));
+                $candidate = clone $pendingEntry;
+                $candidate->fill([
+                    'cycle_week' => intdiv($slot, count(self::WEEKDAYS)) + 1,
+                    'weekday_no' => ($slot % count(self::WEEKDAYS)) + 1,
+                    'day_part' => $placedEntry->day_part,
+                    'start_time' => $placedEntry->start_time,
+                    'end_time' => $endTime,
+                    'duration_hours' => $durationHours,
+                    'is_in_pool' => false,
+                    'pool_reason' => null,
+                ]);
+
+                if ($this->conflicts($candidate) !== []) {
+                    continue;
+                }
+
+                $pendingEntry->fill($candidate->only([
+                    'cycle_week',
+                    'weekday_no',
+                    'day_part',
+                    'start_time',
+                    'end_time',
+                    'duration_hours',
+                    'is_in_pool',
+                    'pool_reason',
+                ]))->save();
+                $lastSlot = $slot;
+                $placed++;
+
+                continue 2;
+            }
+        }
+
+        return [
+            'placed' => $placed,
+            'remaining' => $totalPending - $placed,
+        ];
+    }
+
+    private function endTimeForTeachingHours(string $startTime, int $durationHours): ?string
+    {
+        [$hour, $minute] = array_map('intval', explode(':', substr($startTime, 0, 5)));
+        $endMinutes = ($hour * 60) + $minute + ($durationHours * 60) - 15;
+        if ($endMinutes >= 24 * 60) {
+            return null;
+        }
+
+        return sprintf('%02d:%02d:00', intdiv($endMinutes, 60), $endMinutes % 60);
     }
 
     /** @param array{group_id:int, subject_id:int|null, custom_subject_name:string|null, teacher_id:int|null, room_id:int|null, academic_year:string, semester_type:string, cycle_week:int, weekday_no:int, start_time:string, end_time:string, duration_hours:int, note:string|null} $data */
@@ -588,18 +1409,25 @@ class ScheduleService
     {
         $entry = new TimetableEntry([
             ...$data,
+            'day_part' => $data['day_part'] ?? $this->timePeriod($data['start_time']),
+            'auditorium_hours' => $data['duration_hours'],
             'locked' => true,
         ]);
 
         $this->assertNoConflicts($entry);
         $entry->save();
         $this->syncTeacherAssignment($entry, null);
+        $this->reconcileAutomaticPoolBlocks($entry);
         $this->recordRevision(
             $entry->group,
             $entry->academic_year,
             $entry->semester_type,
             'Ръчно добавяне',
         );
+        $group = $entry->group;
+        if ($group !== null && $group->curriculum_version_id === null) {
+            $this->saveScheduleInputSnapshot($group, $entry->academic_year, $entry->semester_type);
+        }
 
         return $entry->refresh();
     }
@@ -696,6 +1524,130 @@ class ScheduleService
             );
     }
 
+    /**
+     * @return array{curriculum:string, assignments:string, has_curriculum:bool, has_assignments:bool}
+     */
+    private function scheduleInputFingerprints(StudentGroup $group, string $academicYear, string $semesterType): array
+    {
+        $semesterParity = $semesterType === 'winter' ? 1 : 0;
+        $curriculumSubjects = $group->curriculum_version_id === null
+            ? collect()
+            : CurriculumSubject::query()
+                ->with('subject')
+                ->where('curriculum_version_id', $group->curriculum_version_id)
+                ->where('course_year', $group->course_year)
+                ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+                ->where('is_selected', true)
+                ->orderBy('semester_no')
+                ->orderBy('subject_id')
+                ->get();
+
+        $curriculumData = $curriculumSubjects
+            ->map(fn (CurriculumSubject $curriculumSubject): array => [
+                'subject_id' => (int) $curriculumSubject->subject_id,
+                'course_year' => (int) $curriculumSubject->course_year,
+                'semester_no' => (int) $curriculumSubject->semester_no,
+                'category' => $curriculumSubject->subject_category,
+                'selected' => (bool) $curriculumSubject->is_selected,
+                'code' => $curriculumSubject->subject?->code,
+                'name' => $curriculumSubject->subject?->name,
+                ...$curriculumSubject->hourValues(),
+            ])
+            ->all();
+        $assignmentData = [];
+        $hasAssignments = false;
+        foreach ($curriculumSubjects as $curriculumSubject) {
+            $parts = $curriculumSubject->subject === null
+                ? []
+                : $this->lessonParts(
+                    $curriculumSubject->subject,
+                    $group,
+                    $semesterType,
+                    $academicYear,
+                    $curriculumSubject->hourValues(),
+                );
+            $partData = [];
+
+            foreach ($parts as $part) {
+                $assignment = $part['coverage_type'] === null
+                    ? null
+                    : $this->findAssignmentForSubject(
+                        $curriculumSubject->subject,
+                        $group,
+                        $semesterType,
+                        $part['coverage_type'],
+                        $academicYear,
+                    );
+                $teacherId = $part['teacher']?->id;
+                $hasAssignments = $hasAssignments || $assignment !== null || $part['student_flow_id'] !== null;
+                $partData[] = [
+                    'coverage_type' => $part['coverage_type'],
+                    'hours' => (int) $part['hours'],
+                    'teacher_id' => $teacherId === null ? null : (int) $teacherId,
+                    'planned_hours' => $assignment?->planned_hours === null ? null : (int) $assignment->planned_hours,
+                    'student_flow_id' => $part['student_flow_id'] === null ? null : (int) $part['student_flow_id'],
+                ];
+            }
+
+            $assignmentData[] = [
+                'subject_id' => (int) $curriculumSubject->subject_id,
+                'parts' => $partData,
+            ];
+        }
+        $encode = fn (array $data): string => hash(
+            'sha256',
+            json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION),
+        );
+
+        return [
+            'curriculum' => $encode([
+                'curriculum_version_id' => $group->curriculum_version_id,
+                'course_year' => (int) $group->course_year,
+                'subjects' => $curriculumData,
+            ]),
+            'assignments' => $encode($assignmentData),
+            'has_curriculum' => $group->curriculum_version_id !== null,
+            'has_assignments' => $hasAssignments,
+        ];
+    }
+
+    private function saveScheduleInputSnapshot(StudentGroup $group, string $academicYear, string $semesterType): void
+    {
+        $fingerprints = $this->scheduleInputFingerprints($group, $academicYear, $semesterType);
+        $now = now();
+
+        DB::table('schedule_input_snapshots')->updateOrInsert(
+            [
+                'group_id' => $group->id,
+                'academic_year' => $academicYear,
+                'semester_type' => $semesterType,
+            ],
+            [
+                'curriculum_fingerprint' => $fingerprints['curriculum'],
+                'assignment_fingerprint' => $fingerprints['assignments'],
+                'updated_at' => $now,
+                'created_at' => $now,
+            ],
+        );
+    }
+
+    private function previousAcademicYear(string $academicYear): string
+    {
+        if (
+            preg_match('/^(\d{4})\/(\d{4})$/D', $academicYear, $matches) !== 1
+            || (int) $matches[1] + 1 !== (int) $matches[2]
+        ) {
+            throw ValidationException::withMessages([
+                'schedule' => 'За копиране въведете учебна година във формат 2026/2027.',
+            ]);
+        }
+
+        $startYear = (int) $matches[1] - 1;
+        $endYear = (int) $matches[2] - 1;
+
+        return str_pad((string) $startYear, 4, '0', STR_PAD_LEFT).'/'.str_pad((string) $endYear, 4, '0', STR_PAD_LEFT);
+    }
+
     public function recordRevision(StudentGroup $group, string $academicYear, string $semesterType, string $reason): void
     {
         DB::transaction(function () use ($group, $academicYear, $semesterType, $reason): void {
@@ -707,9 +1659,13 @@ class ScheduleService
             $revisionNo = ((int) (clone $revisions)->lockForUpdate()->max('revision_no')) + 1;
             $snapshot = TimetableEntry::query()
                 ->with(['subject', 'teacher', 'room'])
-                ->where('group_id', $group->id)
+                ->where(function ($query) use ($group): void {
+                    $query->where('group_id', $group->id)
+                        ->orWhereHas('studentFlow.groups', fn ($groupsQuery) => $groupsQuery->whereKey($group->id));
+                })
                 ->where('academic_year', $academicYear)
                 ->where('semester_type', $semesterType)
+                ->where('is_in_pool', false)
                 ->orderBy('cycle_week')
                 ->orderBy('weekday_no')
                 ->orderBy('start_time')
@@ -775,27 +1731,17 @@ class ScheduleService
         ]);
     }
 
-    private function estimatedSessionCount(Subject $subject): int
+    private function estimatedSessionCount(array $hourValues): int
     {
         $parts = array_values(array_filter([
-            (int) $subject->lecture_hours,
-            (int) $subject->exercise_hours,
+            $hourValues['lecture_hours'],
+            $hourValues['exercise_hours'],
         ], fn (int $hours): bool => $hours > 0));
         $plannedHours = array_sum($parts);
-        $baseHours = max((int) $subject->auditorium_hours, $plannedHours);
+        $baseHours = max($hourValues['auditorium_hours'], $plannedHours);
 
         if ($baseHours > $plannedHours) {
             $parts[] = $baseHours - $plannedHours;
-        }
-
-        $selfStudyHours = (int) $subject->self_study_hours;
-        if ($selfStudyHours > 0) {
-            if ($parts === []) {
-                $parts[] = $selfStudyHours;
-            } else {
-                $largestPart = array_search(max($parts), $parts, true);
-                $parts[$largestPart] += $selfStudyHours;
-            }
         }
 
         return array_sum(array_map(
@@ -805,7 +1751,257 @@ class ScheduleService
     }
 
     /**
-     * @return array{cycle_week:int, weekday_no:int}
+     * @return array<int, array{name:string, start_time:string, end_time:string, duration_hours:int, weekdays:array<int, int>, sort_order:int}>
+     */
+    private function defaultTimeRanges(): array
+    {
+        return [
+            ['name' => 'Сутрин', 'start_time' => '08:00:00', 'end_time' => '11:45:00', 'duration_hours' => 4, 'weekdays' => [1, 2, 3, 4, 5], 'sort_order' => 1],
+            ['name' => 'Следобед', 'start_time' => '13:00:00', 'end_time' => '16:45:00', 'duration_hours' => 4, 'weekdays' => [1, 2, 3, 4, 5], 'sort_order' => 2],
+            ['name' => 'Вечер', 'start_time' => '17:00:00', 'end_time' => '20:45:00', 'duration_hours' => 4, 'weekdays' => [1, 2, 3, 4, 5], 'sort_order' => 3],
+            ['name' => 'Събота сутрин', 'start_time' => '08:00:00', 'end_time' => '11:45:00', 'duration_hours' => 4, 'weekdays' => [6], 'sort_order' => 4],
+            ['name' => 'Събота следобед', 'start_time' => '13:00:00', 'end_time' => '16:45:00', 'duration_hours' => 4, 'weekdays' => [6], 'sort_order' => 5],
+            ['name' => 'Събота вечер', 'start_time' => '17:00:00', 'end_time' => '20:45:00', 'duration_hours' => 4, 'weekdays' => [6], 'sort_order' => 6],
+        ];
+    }
+
+    /**
+     * @param  array<int, array{name:string, start_time:string, end_time:string, duration_hours:int, weekdays:array<int, int>, sort_order:int}>  $timeRanges
+     * @return array<int, array{name:string, start_time:string, end_time:string, duration_hours:int, weekdays:array<int, int>, sort_order:int}>
+     */
+    private function timeRangesForDuration(array $timeRanges, int $durationHours): array
+    {
+        return array_map(function (array $timeRange) use ($durationHours): array {
+            $duration = min($timeRange['duration_hours'], $durationHours);
+
+            return [
+                ...$timeRange,
+                'end_time' => $this->endTimeForTeachingHours($timeRange['start_time'], $duration)
+                    ?? $timeRange['end_time'],
+                'duration_hours' => $duration,
+            ];
+        }, $timeRanges);
+    }
+
+    /**
+     * @param  array{coverage_type:string|null, hours:int, teacher:Teacher|null, student_flow_id:int|null}  $part
+     * @return array{entries:array<int, TimetableEntry>, added:int, pooled:int, removed:int, updated:int}
+     */
+    private function reconcileFlowEntries(
+        StudentGroup $group,
+        Subject $subject,
+        array $part,
+        StudentFlow $flow,
+        string $academicYear,
+        string $semesterType,
+    ): array {
+        $entries = TimetableEntry::query()
+            ->where('student_flow_id', $flow->id)
+            ->where('subject_id', $subject->id)
+            ->where('academic_year', $academicYear)
+            ->where('semester_type', $semesterType)
+            ->when(
+                $part['coverage_type'] === null,
+                fn (Builder $query) => $query->whereNull('coverage_type'),
+                fn (Builder $query) => $query->where('coverage_type', $part['coverage_type']),
+            )
+            ->orderByDesc('locked')
+            ->orderBy('is_in_pool')
+            ->orderBy('cycle_week')
+            ->orderBy('weekday_no')
+            ->orderBy('start_time')
+            ->orderBy('id')
+            ->get();
+        $requiredHours = $this->requiredFlowHours($flow, $subject, $part['coverage_type'], $semesterType, $academicYear);
+        $pooled = 0;
+        $removed = 0;
+        $updated = 0;
+        if ($requiredHours === 0) {
+            foreach ($entries->where('is_in_pool', false)->where('locked', false) as $entry) {
+                $entry->update([
+                    'is_in_pool' => true,
+                    'pool_reason' => 'auto',
+                ]);
+                $entry->is_in_pool = true;
+                $entry->pool_reason = 'auto';
+                $pooled++;
+            }
+        }
+        $placedEntries = $entries->where('is_in_pool', false)->values();
+        $poolEntries = $entries->where('is_in_pool', true)->values();
+        $lockedPoolEntries = $poolEntries->where('locked', true)->values();
+        $manualPoolEntries = $poolEntries
+            ->filter(fn (TimetableEntry $entry): bool => ! $entry->locked && $entry->pool_reason !== 'auto')
+            ->values();
+        $automaticPoolEntries = $poolEntries
+            ->filter(fn (TimetableEntry $entry): bool => ! $entry->locked && $entry->pool_reason === 'auto')
+            ->values();
+        $targetCycleHours = $requiredHours / self::COURSE_LENGTH_WEEKS * self::CYCLE_LENGTH_WEEKS;
+        $placedCycleHours = (float) $placedEntries->sum('duration_hours');
+        $lockedPoolHours = (float) $lockedPoolEntries->sum('duration_hours');
+        $remainingManualHours = max(0, $targetCycleHours - $placedCycleHours - $lockedPoolHours);
+        if ($remainingManualHours < 1) {
+            foreach ($manualPoolEntries as $manualPoolEntry) {
+                $manualPoolEntry->delete();
+                $removed++;
+            }
+            $manualPoolEntries = collect();
+        }
+
+        $manualPoolHours = (float) $manualPoolEntries->sum('duration_hours');
+        $remainingAutomaticHours = max(0, $remainingManualHours - $manualPoolHours);
+        $maximumBlockHours = max(array_column($this->defaultTimeRanges(), 'duration_hours'));
+        $neededAutomaticCount = (int) ceil(
+            floor($remainingAutomaticHours + 0.0001) / $maximumBlockHours,
+        );
+        $retainedAutomaticEntries = $automaticPoolEntries->take($neededAutomaticCount)->values();
+        $retainedPoolEntries = $lockedPoolEntries
+            ->concat($manualPoolEntries)
+            ->concat($retainedAutomaticEntries)
+            ->values();
+        $retainedEntries = $placedEntries
+            ->concat($retainedPoolEntries)
+            ->values();
+
+        foreach ($automaticPoolEntries->slice($neededAutomaticCount) as $excessEntry) {
+            $excessEntry->delete();
+            $removed++;
+        }
+
+        foreach ($retainedEntries as $entry) {
+            $assignedTeacherId = $part['coverage_type'] === null || $part['teacher'] === null
+                ? $entry->teacher_id
+                : $part['teacher']->id;
+            $teacherHasChanged = $entry->teacher_id !== null && $assignedTeacherId !== null
+                ? (int) $entry->teacher_id !== (int) $assignedTeacherId
+                : $entry->teacher_id !== $assignedTeacherId;
+            if ($teacherHasChanged) {
+                $entry->teacher_id = $assignedTeacherId;
+                $entry->save();
+                $updated++;
+            }
+        }
+
+        $added = 0;
+        while ($retainedAutomaticEntries->count() < $neededAutomaticCount) {
+            $pendingEntry = $this->generatedEntry($group, $subject, $part, $academicYear, $semesterType);
+            $periods = $this->defaultTimeRanges();
+            $period = ['morning', 'afternoon', 'evening'][$retainedEntries->count() % 3];
+            $range = collect($periods)
+                ->first(fn (array $candidateRange): bool => $this->timePeriod($candidateRange['start_time']) === $period)
+                ?? $periods[0];
+            $pendingEntry->fill([
+                'student_flow_id' => $flow->id,
+                'cycle_week' => 1,
+                'weekday_no' => 1,
+                'start_time' => $range['start_time'],
+                'end_time' => $range['end_time'],
+                'duration_hours' => $maximumBlockHours,
+                'is_in_pool' => true,
+                'pool_reason' => 'auto',
+            ]);
+            $pendingEntry->save();
+            $retainedAutomaticEntries->push($pendingEntry);
+            $added++;
+        }
+
+        $this->resizeAutomaticPoolEntries($retainedAutomaticEntries, $remainingAutomaticHours);
+        $retainedPoolEntries = $lockedPoolEntries
+            ->concat($manualPoolEntries)
+            ->concat($retainedAutomaticEntries)
+            ->values();
+        $retainedEntries = $placedEntries
+            ->concat($retainedPoolEntries)
+            ->values();
+
+        return [
+            'entries' => $retainedEntries->all(),
+            'added' => $added,
+            'pooled' => $pooled,
+            'removed' => $removed,
+            'updated' => $updated,
+        ];
+    }
+
+    private function requiredFlowHours(
+        StudentFlow $flow,
+        Subject $subject,
+        ?string $coverageType,
+        string $semesterType,
+        string $academicYear,
+    ): int {
+        $requiredHours = 0;
+        $semesterParity = $semesterType === 'winter' ? 1 : 0;
+        $groups = $flow->groups()->with('curriculumVersion')->get();
+
+        foreach ($groups as $flowGroup) {
+            $curriculumSubject = CurriculumSubject::query()
+                ->where('curriculum_version_id', $flowGroup->curriculum_version_id)
+                ->where('course_year', $flowGroup->course_year)
+                ->where('subject_id', $subject->id)
+                ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+                ->where('is_selected', true)
+                ->first();
+
+            if ($curriculumSubject === null) {
+                continue;
+            }
+
+            $hourValues = $curriculumSubject->hourValues();
+            $parts = $this->lessonParts($subject, $flowGroup, $semesterType, $academicYear, $hourValues);
+            $plannedHours = array_sum(array_column($parts, 'hours'));
+            if ($plannedHours < $hourValues['auditorium_hours']) {
+                $parts[] = [
+                    'coverage_type' => null,
+                    'hours' => $hourValues['auditorium_hours'] - $plannedHours,
+                    'teacher' => null,
+                    'student_flow_id' => null,
+                ];
+            }
+
+            foreach ($parts as $candidatePart) {
+                if (
+                    $candidatePart['coverage_type'] === $coverageType
+                    && $candidatePart['student_flow_id'] === $flow->id
+                ) {
+                    $requiredHours = max($requiredHours, $candidatePart['hours']);
+                }
+            }
+        }
+
+        return $requiredHours;
+    }
+
+    private function poolIndividualFlowEntries(
+        StudentFlow $flow,
+        Subject $subject,
+        ?string $coverageType,
+        string $academicYear,
+        string $semesterType,
+    ): int {
+        if ($coverageType === null) {
+            return 0;
+        }
+
+        return TimetableEntry::query()
+            ->whereIn('group_id', $flow->groups()->pluck('student_groups.id'))
+            ->where('subject_id', $subject->id)
+            ->where('coverage_type', $coverageType)
+            ->whereNull('student_flow_id')
+            ->where('academic_year', $academicYear)
+            ->where('semester_type', $semesterType)
+            ->where('is_in_pool', false)
+            ->where('locked', false)
+            ->update([
+                'is_in_pool' => true,
+                'pool_reason' => 'auto',
+                'updated_at' => now(),
+            ]);
+    }
+
+    /**
+     * @param  array<int, array{name:string, start_time:string, end_time:string, duration_hours:int, weekdays:array<int, int>, sort_order:int}>  $timeRanges
+     * @return array{cycle_week:int, weekday_no:int, start_time:string, end_time:string, duration_hours:int}
      */
     private function chooseTimeRange(
         TimetableEntry $candidate,
@@ -813,22 +2009,19 @@ class ScheduleService
         ?int $adjacentToDay = null,
         ?TimetableEntry $pairedEntry = null,
         ?string $preferredPeriod = null,
+        array $timeRanges = [],
     ): array {
-        $ranges = [
-            ['start_time' => '08:00:00', 'end_time' => '11:45:00', 'weekdays' => [1, 2, 3, 4, 5]],
-            ['start_time' => '13:00:00', 'end_time' => '16:45:00', 'weekdays' => [1, 2, 3, 4, 5]],
-            ['start_time' => '08:00:00', 'end_time' => '11:45:00', 'weekdays' => [6]],
-            ['start_time' => '13:00:00', 'end_time' => '16:45:00', 'weekdays' => [6]],
-            ['start_time' => '17:00:00', 'end_time' => '20:45:00', 'weekdays' => [1, 2, 3, 4, 5]],
-            ['start_time' => '17:00:00', 'end_time' => '20:45:00', 'weekdays' => [6]],
-        ];
+        if ($timeRanges === []) {
+            $timeRanges = $this->defaultTimeRanges();
+        }
+
         if ($preferredPeriod !== null) {
-            foreach ($ranges as $range) {
+            foreach ($timeRanges as $range) {
                 if ($this->timePeriod($range['start_time']) !== $preferredPeriod) {
                     continue;
                 }
 
-                $candidate->fill($range);
+                $this->applyTimeRange($candidate, $range);
                 $placement = $this->choosePlacement(
                     $candidate,
                     $cycleWeek,
@@ -836,10 +2029,10 @@ class ScheduleService
                     $range['weekdays'],
                     true,
                 );
-                $candidate->fill($placement);
+                $this->applyPlacement($candidate, $placement);
 
                 if ($this->conflicts($candidate, true) === []) {
-                    return $placement;
+                    return $this->timeRangePlacement($range, $placement);
                 }
             }
         }
@@ -853,13 +2046,13 @@ class ScheduleService
             };
 
             if ($oppositePeriod !== null) {
-                foreach ($ranges as $range) {
+                foreach ($timeRanges as $range) {
                     if ($this->timePeriod($range['start_time']) !== $oppositePeriod
                         || ! in_array($pairedEntry->weekday_no, $range['weekdays'], true)) {
                         continue;
                     }
 
-                    $candidate->fill($range);
+                    $this->applyTimeRange($candidate, $range);
                     $placement = $this->choosePlacement(
                         $candidate,
                         $pairedEntry->cycle_week,
@@ -867,10 +2060,10 @@ class ScheduleService
                         [$pairedEntry->weekday_no],
                         true,
                     );
-                    $candidate->fill($placement);
+                    $this->applyPlacement($candidate, $placement);
 
                     if ($this->conflicts($candidate, true) === []) {
-                        return $placement;
+                        return $this->timeRangePlacement($range, $placement);
                     }
                 }
             }
@@ -878,8 +2071,8 @@ class ScheduleService
 
         $plans = [];
 
-        foreach ($ranges as $blockPriority => $range) {
-            $candidate->fill($range);
+        foreach ($timeRanges as $blockPriority => $range) {
+            $this->applyTimeRange($candidate, $range);
             $placement = $this->choosePlacement(
                 $candidate,
                 $cycleWeek,
@@ -887,11 +2080,12 @@ class ScheduleService
                 $range['weekdays'],
                 true,
             );
-            $candidate->fill($placement);
+            $this->applyPlacement($candidate, $placement);
             $plans[] = [
+                'range' => $range,
                 'placement' => $placement,
                 'conflicts' => count($this->conflicts($candidate, true)),
-                'block_priority' => $blockPriority,
+                'block_priority' => $range['sort_order'] * 1000 + $blockPriority,
             ];
         }
 
@@ -912,10 +2106,49 @@ class ScheduleService
             $second['placement']['cycle_week'],
             $second['placement']['weekday_no'],
         ]);
-        $candidate->fill($ranges[$plans[0]['block_priority']]);
-        $candidate->fill($plans[0]['placement']);
+        $this->applyTimeRange($candidate, $plans[0]['range']);
+        $this->applyPlacement($candidate, $plans[0]['placement']);
 
-        return $plans[0]['placement'];
+        return $this->timeRangePlacement($plans[0]['range'], $plans[0]['placement']);
+    }
+
+    /**
+     * @param  array{name:string, start_time:string, end_time:string, duration_hours:int, weekdays:array<int, int>, sort_order:int}  $range
+     */
+    private function applyTimeRange(TimetableEntry $candidate, array $range): void
+    {
+        $candidate->fill([
+            'start_time' => $range['start_time'],
+            'end_time' => $range['end_time'],
+            'duration_hours' => $range['duration_hours'],
+        ]);
+    }
+
+    /**
+     * @param  array<string, int>  $placement
+     */
+    private function applyPlacement(TimetableEntry $candidate, array $placement): void
+    {
+        $candidate->fill([
+            'cycle_week' => $placement['cycle_week'],
+            'weekday_no' => $placement['weekday_no'],
+        ]);
+    }
+
+    /**
+     * @param  array{name:string, start_time:string, end_time:string, duration_hours:int, weekdays:array<int, int>, sort_order:int}  $range
+     * @param  array<string, int>  $placement
+     * @return array{cycle_week:int, weekday_no:int, start_time:string, end_time:string, duration_hours:int}
+     */
+    private function timeRangePlacement(array $range, array $placement): array
+    {
+        return [
+            'cycle_week' => $placement['cycle_week'],
+            'weekday_no' => $placement['weekday_no'],
+            'start_time' => $range['start_time'],
+            'end_time' => $range['end_time'],
+            'duration_hours' => $range['duration_hours'],
+        ];
     }
 
     private function timePeriod(string $time): string
@@ -978,6 +2211,7 @@ class ScheduleService
                     ),
                     'entries' => TimetableEntry::query()
                         ->where('group_id', $candidate->group_id)
+                        ->where('is_in_pool', false)
                         ->where('academic_year', $candidate->academic_year)
                         ->where('semester_type', $candidate->semester_type)
                         ->where('cycle_week', $candidateWeek)
@@ -1085,19 +2319,29 @@ class ScheduleService
         StudentGroup $group,
         string $semesterType,
         string $academicYear,
+        array $hourValues,
     ): array {
         $parts = [];
 
         foreach ([
-            'lecture' => (int) $subject->lecture_hours,
-            'exercise' => (int) $subject->exercise_hours,
+            'lecture' => $hourValues['lecture_hours'],
+            'exercise' => $hourValues['exercise_hours'],
         ] as $coverageType => $hours) {
             if ($hours > 0) {
+                $assignment = $this->findAssignmentForSubject($subject, $group, $semesterType, $coverageType, $academicYear);
+                $flowId = $coverageType === 'lecture'
+                    ? ($assignment?->student_flow_id ?? StudentFlow::query()
+                        ->where('subject_id', $subject->id)
+                        ->whereHas('groups', fn ($query) => $query->whereKey($group->id))
+                        ->orderBy('id')
+                        ->value('id'))
+                    : null;
+
                 $parts[] = [
                     'coverage_type' => $coverageType,
                     'hours' => $hours,
-                    'teacher' => ($assignment = $this->findAssignmentForSubject($subject, $group, $semesterType, $coverageType, $academicYear))?->teacher,
-                    'student_flow_id' => $coverageType === 'lecture' ? $assignment?->student_flow_id : null,
+                    'teacher' => $assignment?->teacher,
+                    'student_flow_id' => $flowId ?? ($coverageType === 'lecture' ? $assignment?->student_flow_id : null),
                 ];
             }
         }
@@ -1127,6 +2371,7 @@ class ScheduleService
     {
         $conflicts = [];
         $scope = fn ($query) => $query
+            ->where('is_in_pool', false)
             ->where('academic_year', $candidate->academic_year)
             ->where('semester_type', $candidate->semester_type)
             ->where('cycle_week', $candidate->cycle_week)
@@ -1160,6 +2405,7 @@ class ScheduleService
 
                 $teacherHours = TimetableEntry::query()
                     ->where('teacher_id', $teacher->id)
+                    ->where('is_in_pool', false)
                     ->where('academic_year', $candidate->academic_year)
                     ->where('semester_type', $candidate->semester_type)
                     ->where('cycle_week', $candidate->cycle_week)
@@ -1167,7 +2413,7 @@ class ScheduleService
                     ->when($candidate->exists, fn ($query) => $query->whereKeyNot($candidate->id))
                     ->sum('duration_hours');
 
-                if ($teacherHours + $candidate->duration_hours > $teacher->max_daily_hours) {
+                if ($teacherHours + $candidate->duration_hours > min(10, (int) $teacher->max_daily_hours)) {
                     $conflicts[] = 'Дневното ограничение за преподавателя ще бъде надвишено.';
                 }
 
@@ -1175,6 +2421,7 @@ class ScheduleService
                     $teacher->weekly_workload_hours > 0
                     && TimetableEntry::query()
                         ->where('teacher_id', $teacher->id)
+                        ->where('is_in_pool', false)
                         ->where('academic_year', $candidate->academic_year)
                         ->where('semester_type', $candidate->semester_type)
                         ->where('cycle_week', $candidate->cycle_week)
@@ -1188,7 +2435,8 @@ class ScheduleService
                     $this->hasUnavailablePreference($teacher->id, $candidate)
                     && ! ($allowUnavailableSaturday && $candidate->weekday_no === 6)
                 ) {
-                    $conflicts[] = 'Преподавателят е отбелязал този ден като нежелан.';
+                    $weekday = self::WEEKDAYS[$candidate->weekday_no] ?? "ден {$candidate->weekday_no}";
+                    $conflicts[] = "Преподавателят не е на разположение в {$weekday}, седмица {$candidate->cycle_week}.";
                 }
 
                 if ($this->overlapsTeacherAbsence($teacher->id, $candidate)) {

@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AcademicTerm;
 use App\Models\CurriculumSubject;
 use App\Models\CurriculumVersion;
+use App\Models\Department;
 use App\Models\Room;
 use App\Models\Specialty;
 use App\Models\StudentFlow;
@@ -12,6 +14,9 @@ use App\Models\Subject;
 use App\Models\Teacher;
 use App\Models\TeacherAbsence;
 use App\Models\TeacherAssignment;
+use App\Models\TimetableEntry;
+use App\Models\User;
+use App\Services\ScheduleService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -19,25 +24,335 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Spatie\Permission\Models\Role;
 
 class CatalogController extends Controller
 {
     public function index(Request $request): View
     {
+        $user = $request->user();
+        $isDepartmentHead = $user?->hasRole('department_head') && ! $user->hasRole('admin');
+        abort_unless(! $isDepartmentHead || filled($user->department), 403);
         $activeTab = $request->string('tab')->toString();
-        $activeTab = in_array($activeTab, ['plans', 'subjects', 'teachers', 'organization'], true)
+        $activeTab = $isDepartmentHead
+            ? 'teachers'
+            : (in_array($activeTab, ['plans', 'subjects', 'teachers', 'organization'], true)
             ? $activeTab
-            : 'plans';
+            : 'plans');
+        $subjectSort = in_array($request->query('subject_sort'), ['name', 'auditorium_hours', 'code'], true)
+            ? $request->query('subject_sort')
+            : 'name';
+        $subjectCurriculumFilter = in_array($request->query('subject_in_curriculum'), ['included', 'not_included'], true)
+            ? $request->query('subject_in_curriculum')
+            : '';
+        $subjectPlanId = $request->integer('subject_plan_id');
+        $teacherPlanId = $isDepartmentHead ? 0 : $request->integer('teacher_plan_id');
+        $teacherDepartmentFilter = $isDepartmentHead
+            ? $user->department
+            : $request->query('teacher_department');
+        $subjectsQuery = Subject::query()
+            ->with([
+                'curriculumSubjects.curriculumVersion.specialty',
+                'curriculumSubjects.subject',
+            ])
+            ->withCount('curriculumSubjects');
+        if ($subjectPlanId > 0) {
+            $subjectsQuery->whereHas('curriculumSubjects', fn ($query) => $query->where('curriculum_version_id', $subjectPlanId));
+        } elseif ($subjectCurriculumFilter === 'included') {
+            $subjectsQuery->has('curriculumSubjects');
+        } elseif ($subjectCurriculumFilter === 'not_included') {
+            $subjectsQuery->doesntHave('curriculumSubjects');
+        }
+        if ($subjectSort === 'auditorium_hours') {
+            $subjectsQuery
+                ->orderByDesc(CurriculumSubject::query()
+                    ->selectRaw('MAX(auditorium_hours)')
+                    ->whereColumn('curriculum_subjects.subject_id', 'subjects.id')
+                    ->when($subjectPlanId > 0, fn ($query) => $query->where('curriculum_version_id', $subjectPlanId)))
+                ->orderBy('name');
+        } else {
+            $subjectsQuery->orderBy($subjectSort)->orderBy('name');
+        }
+        $teachersQuery = Teacher::query()->with('absences')->withCount('assignments')->orderBy('last_name');
+        if (filled($teacherDepartmentFilter)) {
+            $teachersQuery->where('department', $teacherDepartmentFilter);
+        }
+        if ($teacherPlanId > 0) {
+            $teachersQuery->where(function ($query) use ($teacherPlanId): void {
+                $query->whereHas('assignments', fn ($assignments) => $assignments->where('curriculum_version_id', $teacherPlanId))
+                    ->orWhereHas('assignments.studentGroup', fn ($group) => $group->where('curriculum_version_id', $teacherPlanId))
+                    ->orWhereHas('assignments.studentFlow.groups', fn ($group) => $group->where('curriculum_version_id', $teacherPlanId));
+            });
+        }
 
         return view('admin.catalog', [
+            'academicTerms' => AcademicTerm::query()
+                ->orderByDesc('academic_year')
+                ->orderByRaw("CASE semester_type WHEN 'winter' THEN 0 ELSE 1 END")
+                ->get(),
+            'currentAcademicTerm' => AcademicTerm::query()->where('status', AcademicTerm::CURRENT)->first(),
+            'planningAcademicTerm' => AcademicTerm::query()->where('status', AcademicTerm::PLANNING)->first(),
             'specialties' => Specialty::query()->withCount('curriculumVersions')->orderBy('name')->get(),
             'curriculumVersions' => CurriculumVersion::query()->with('specialty')->withCount('subjects')->orderByDesc('version_year')->get(),
-            'groups' => StudentGroup::query()->with(['specialty', 'curriculumVersion'])->orderBy('course_year')->orderBy('group_name')->get(),
-            'subjects' => Subject::query()->withCount('curriculumSubjects')->orderBy('name')->get(),
-            'teachers' => Teacher::query()->with('absences')->withCount('assignments')->orderBy('last_name')->get(),
+            'groups' => StudentGroup::query()
+                ->hideUnnumberedIfSubgroupsExist()
+                ->with(['specialty', 'curriculumVersion.subjects'])
+                ->orderBy(Specialty::query()->select('name')->whereColumn('specialties.id', 'student_groups.specialty_id'))
+                ->orderBy('course_year')
+                ->orderBy('group_name')
+                ->get(),
+            'subjects' => $subjectsQuery->get(),
+            'teachers' => $teachersQuery->get(),
             'rooms' => Room::query()->orderBy('name')->get(),
-            'studentFlows' => StudentFlow::query()->with(['groups.specialty', 'subject'])->withCount('groups')->orderBy('name')->get(),
+            'studentFlows' => StudentFlow::query()
+                ->with([
+                    'groups' => fn ($query) => $query
+                        ->hideUnnumberedIfSubgroupsExist()
+                        ->with('specialty')
+                        ->orderBy(Specialty::query()->select('name')->whereColumn('specialties.id', 'student_groups.specialty_id'))
+                        ->orderBy('course_year')
+                        ->orderBy('group_name'),
+                    'subject',
+                ])
+                ->withCount('groups')
+                ->orderBy('name')
+                ->orderBy('id')
+                ->get(),
             'activeTab' => $activeTab,
+            'subjectSort' => $subjectSort,
+            'subjectCurriculumFilter' => $subjectCurriculumFilter,
+            'subjectPlanId' => $subjectPlanId,
+            'teacherPlanId' => $teacherPlanId,
+            'teacherDepartmentFilter' => $teacherDepartmentFilter,
+            'teacherDepartments' => Department::query()->orderBy('name')->pluck('name'),
+            'isDepartmentHead' => (bool) $isDepartmentHead,
+            'users' => $isDepartmentHead ? collect() : User::query()->orderBy('name')->get(),
+        ]);
+    }
+
+    public function createPlanningAcademicTerm(): RedirectResponse
+    {
+        $currentTerm = AcademicTerm::query()->where('status', AcademicTerm::CURRENT)->first();
+        if ($currentTerm === null) {
+            throw ValidationException::withMessages([
+                'academic_term' => 'Първо задайте текущия учебен семестър.',
+            ]);
+        }
+
+        if (AcademicTerm::query()->where('status', AcademicTerm::PLANNING)->exists()) {
+            throw ValidationException::withMessages([
+                'academic_term' => 'Вече има семестър за планиране. Изберете него или го направете текущ.',
+            ]);
+        }
+
+        [$academicYear, $semesterType] = $currentTerm->semester_type === 'winter'
+            ? [$currentTerm->academic_year, 'summer']
+            : $this->nextAcademicYearTerm($currentTerm->academic_year);
+
+        AcademicTerm::query()->updateOrCreate(
+            ['academic_year' => $academicYear, 'semester_type' => $semesterType],
+            ['status' => AcademicTerm::PLANNING],
+        );
+
+        return redirect()->route('catalog.index', ['tab' => 'plans'])
+            ->with('status', 'Създаден е семестърът за планиране: '.($semesterType === 'winter' ? 'Зима ' : 'Лято ').$academicYear.'.');
+    }
+
+    public function makeAcademicTermCurrent(AcademicTerm $academicTerm): RedirectResponse
+    {
+        abort_unless(in_array($academicTerm->status, [AcademicTerm::CURRENT, AcademicTerm::PLANNING], true), 404);
+
+        DB::transaction(function () use ($academicTerm): void {
+            AcademicTerm::query()
+                ->where('status', AcademicTerm::CURRENT)
+                ->update(['status' => AcademicTerm::ARCHIVED]);
+            AcademicTerm::query()
+                ->where('status', AcademicTerm::PLANNING)
+                ->whereKeyNot($academicTerm->id)
+                ->update(['status' => AcademicTerm::ARCHIVED]);
+            $academicTerm->update(['status' => AcademicTerm::CURRENT]);
+        });
+
+        return redirect()->route('catalog.index', ['tab' => 'plans'])
+            ->with('status', 'Текущият семестър е зададен: '.$academicTerm->label().'.');
+    }
+
+    public function archiveAcademicYear(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'academic_year' => ['required', 'regex:/^\d{4}\/\d{4}$/'],
+        ]);
+        $hasActiveTerm = AcademicTerm::query()
+            ->where('academic_year', $data['academic_year'])
+            ->whereIn('status', [AcademicTerm::CURRENT, AcademicTerm::PLANNING])
+            ->exists();
+        if ($hasActiveTerm) {
+            throw ValidationException::withMessages([
+                'academic_year' => 'Текущ или планиран семестър не може да бъде архивиран.',
+            ]);
+        }
+
+        $archived = AcademicTerm::query()
+            ->where('academic_year', $data['academic_year'])
+            ->update(['status' => AcademicTerm::ARCHIVED]);
+
+        return redirect()->route('catalog.index', ['tab' => 'plans'])
+            ->with('status', $archived > 0
+                ? 'Учебната година '.$data['academic_year'].' е архивирана.'
+                : 'За учебната година '.$data['academic_year'].' няма семестри за архивиране.');
+    }
+
+    public function copyPreviousPlanningTerm(AcademicTerm $academicTerm, ScheduleService $scheduleService): RedirectResponse
+    {
+        abort_unless($academicTerm->status === AcademicTerm::PLANNING, 404);
+        $sourceAcademicYear = $this->previousAcademicYear($academicTerm->academic_year);
+        $semesterParity = $academicTerm->semester_type === 'winter' ? 1 : 0;
+        $groupIds = StudentGroup::query()
+            ->where(function ($groups) use ($academicTerm, $semesterParity, $sourceAcademicYear): void {
+                $groups->whereHas('curriculumVersion.subjects', function ($subjects) use ($semesterParity): void {
+                    $subjects->whereColumn('curriculum_subjects.course_year', 'student_groups.course_year')
+                        ->whereRaw('curriculum_subjects.semester_no % 2 = ?', [$semesterParity])
+                        ->where('curriculum_subjects.is_selected', true);
+                })
+                    ->orWhereHas('timetableEntries', fn ($entries) => $entries
+                        ->where('academic_year', $sourceAcademicYear)
+                        ->where('semester_type', $academicTerm->semester_type))
+                    ->orWhereHas('studentFlows.timetableEntries', fn ($entries) => $entries
+                        ->where('academic_year', $sourceAcademicYear)
+                        ->where('semester_type', $academicTerm->semester_type));
+            })
+            ->orderBy('id')
+            ->pluck('id');
+        if ($groupIds->isEmpty()) {
+            throw ValidationException::withMessages([
+                'academic_term' => 'Няма групи с учебен план или разписание за копиране в този семестър.',
+            ]);
+        }
+
+        $copied = DB::transaction(function () use ($groupIds, $academicTerm, $scheduleService): int {
+            $total = 0;
+            foreach ($groupIds as $groupId) {
+                $total += $scheduleService->copyPreviousTerm(
+                    StudentGroup::query()->findOrFail($groupId),
+                    $academicTerm->academic_year,
+                    $academicTerm->semester_type,
+                )['copied'];
+            }
+
+            return $total;
+        });
+
+        return redirect()->route('catalog.index', ['tab' => 'plans'])
+            ->with('status', 'Обновени са графиците на '.$groupIds->count().' групи. Съвпадащите занятия са запазили местата си, променените са сверени с текущите планове и възлагания, а новите занятия са оставени в пула. Копирани са '.$copied.' занятия.');
+    }
+
+    public function updateDepartmentHead(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'user_id' => ['required', 'integer', 'exists:users,id'],
+            'is_department_head' => ['required', 'boolean'],
+            'department' => ['nullable', 'string', 'max:255'],
+        ]);
+        $user = User::query()->findOrFail($data['user_id']);
+
+        if ($data['is_department_head']) {
+            $departments = Department::query()->orderBy('name')->pluck('name')->all();
+            validator($data, [
+                'department' => ['required', Rule::in($departments)],
+            ])->validate();
+
+            $user->forceFill(['department' => $data['department']])->save();
+            $user->assignRole(Role::findOrCreate('department_head', 'web'));
+        } else {
+            $user->removeRole('department_head');
+            if (! $user->hasRole('admin')) {
+                $user->forceFill(['department' => null])->save();
+            }
+        }
+
+        return $this->saved('Достъпът на ръководителя на катедра е обновен.', 'teachers');
+    }
+
+    public function coverageReport(Request $request): View
+    {
+        $filters = $request->validate([
+            'curriculum_version_id' => ['nullable', 'integer', 'exists:curriculum_versions,id'],
+            'student_group_id' => ['nullable', 'integer', 'exists:student_groups,id'],
+            'academic_year' => ['nullable', 'string', 'max:20'],
+            'semester_type' => ['nullable', 'in:winter,summer'],
+        ]);
+        $academicYear = $filters['academic_year'] ?? now()->year.'/'.(now()->year + 1);
+        $semesterType = $filters['semester_type'] ?? 'winter';
+        $curriculumVersionId = isset($filters['curriculum_version_id']) ? (int) $filters['curriculum_version_id'] : null;
+        $studentGroupId = isset($filters['student_group_id']) ? (int) $filters['student_group_id'] : null;
+
+        $rows = TeacherAssignment::query()
+            ->with(['teacher', 'subject', 'curriculumVersion.specialty', 'studentGroup.specialty', 'studentFlow.groups.specialty'])
+            ->where('semester', $semesterType)
+            ->where(fn ($query) => $query->whereNull('academic_year')->orWhere('academic_year', $academicYear))
+            ->when($curriculumVersionId !== null, fn ($query) => $query->where(function ($scope) use ($curriculumVersionId): void {
+                $scope->where('curriculum_version_id', $curriculumVersionId)
+                    ->orWhereHas('studentGroup', fn ($group) => $group->where('curriculum_version_id', $curriculumVersionId))
+                    ->orWhereHas('studentFlow.groups', fn ($group) => $group->where('curriculum_version_id', $curriculumVersionId));
+            }))
+            ->when($studentGroupId !== null, fn ($query) => $query->where(function ($scope) use ($studentGroupId): void {
+                $scope->where('student_group_id', $studentGroupId)
+                    ->orWhereHas('studentFlow.groups', fn ($group) => $group->whereKey($studentGroupId));
+            }))
+            ->get()
+            ->map(function (TeacherAssignment $assignment) use ($academicYear, $semesterType, $curriculumVersionId, $studentGroupId): array {
+                $coverageAliases = in_array($assignment->coverage_type, ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция'], true)
+                    ? ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция']
+                    : ['exercise', 'Упражнения', 'упражнения', 'Упражнение', 'упражнение'];
+                $entries = TimetableEntry::query()
+                    ->where('subject_id', $assignment->subject_id)
+                    ->where('teacher_id', $assignment->teacher_id)
+                    ->whereIn('coverage_type', $coverageAliases)
+                    ->where('academic_year', $academicYear)
+                    ->where('semester_type', $semesterType)
+                    ->where('is_in_pool', false)
+                    ->when($assignment->student_flow_id !== null, fn ($query) => $query->where('student_flow_id', $assignment->student_flow_id))
+                    ->when($assignment->student_group_id !== null, fn ($query) => $query->where('group_id', $assignment->student_group_id))
+                    ->when($assignment->student_flow_id === null && $assignment->student_group_id === null && $assignment->curriculum_version_id !== null, fn ($query) => $query
+                        ->whereHas('group', fn ($group) => $group
+                            ->where('curriculum_version_id', $assignment->curriculum_version_id)
+                            ->when($assignment->course_year !== null, fn ($course) => $course->where('course_year', $assignment->course_year))))
+                    ->when($studentGroupId !== null, fn ($query) => $query->where(function ($scope) use ($studentGroupId): void {
+                        $scope->where('group_id', $studentGroupId)
+                            ->orWhereHas('studentFlow.groups', fn ($group) => $group->whereKey($studentGroupId));
+                    }))
+                    ->when($curriculumVersionId !== null, fn ($query) => $query->where(function ($scope) use ($curriculumVersionId): void {
+                        $scope->whereHas('group', fn ($group) => $group->where('curriculum_version_id', $curriculumVersionId))
+                            ->orWhereHas('studentFlow.groups', fn ($group) => $group->where('curriculum_version_id', $curriculumVersionId));
+                    }))
+                    ->get(['duration_hours']);
+                $plannedHours = (int) ($assignment->planned_hours ?? 0);
+                $scheduledHours = (int) ($entries->sum('duration_hours') * 5);
+
+                return [
+                    'assignment' => $assignment,
+                    'planned_hours' => $plannedHours,
+                    'scheduled_hours' => $scheduledHours,
+                    'remaining_hours' => max(0, $plannedHours - $scheduledHours),
+                    'excess_hours' => max(0, $scheduledHours - $plannedHours),
+                    'sessions' => $entries->count(),
+                ];
+            });
+
+        return view('admin.coverage-report', [
+            'rows' => $rows,
+            'curriculumVersions' => CurriculumVersion::query()->with('specialty')->orderByDesc('version_year')->get(),
+            'groups' => StudentGroup::query()
+                ->hideUnnumberedIfSubgroupsExist()
+                ->with('specialty')
+                ->orderBy(Specialty::query()->select('name')->whereColumn('specialties.id', 'student_groups.specialty_id'))
+                ->orderBy('course_year')
+                ->orderBy('group_name')
+                ->get(),
+            'curriculumVersionId' => $curriculumVersionId,
+            'studentGroupId' => $studentGroupId,
+            'academicYear' => $academicYear,
+            'semesterType' => $semesterType,
         ]);
     }
 
@@ -83,6 +398,7 @@ class CatalogController extends Controller
             'version_year' => ['required', 'integer', 'min:2000', 'max:2200'],
             'active_from' => ['nullable', 'date'],
             'active_to' => ['nullable', 'date', 'after_or_equal:active_from'],
+            'current_semester' => ['sometimes', 'integer', 'between:1,4'],
             'is_active' => ['sometimes', 'boolean'],
         ]);
 
@@ -131,11 +447,38 @@ class CatalogController extends Controller
             'version_year' => ['required', 'integer', 'min:2000', 'max:2200'],
             'active_from' => ['nullable', 'date'],
             'active_to' => ['nullable', 'date', 'after_or_equal:active_from'],
+            'current_semester' => ['sometimes', 'integer', 'between:1,4'],
         ]);
         $curriculumVersion->update($data);
 
         return redirect()->route('catalog.curriculum-versions.show', $curriculumVersion)
             ->with('status', 'Данните за учебния план са обновени.');
+    }
+
+    public function advanceCurriculumSemester(CurriculumVersion $curriculumVersion): RedirectResponse
+    {
+        $status = DB::transaction(function () use ($curriculumVersion): string {
+            $version = CurriculumVersion::query()
+                ->lockForUpdate()
+                ->findOrFail($curriculumVersion->id);
+
+            if ($version->current_semester < 4) {
+                $version->increment('current_semester');
+
+                return 'Текущият семестър е преместен към '.$version->current_semester.'.';
+            }
+
+            if ($version->is_active) {
+                $version->update(['is_active' => false]);
+
+                return 'Версията е в четвърти семестър и е архивирана.';
+            }
+
+            return 'Версията вече е архивирана.';
+        });
+
+        return redirect()->route('catalog.curriculum-versions.show', $curriculumVersion)
+            ->with('status', $status);
     }
 
     public function destroyCurriculumVersion(CurriculumVersion $curriculumVersion): RedirectResponse
@@ -158,6 +501,8 @@ class CatalogController extends Controller
                     'course_year' => $subject->course_year,
                     'semester_no' => $subject->semester_no,
                     'source_data' => $subject->source_data,
+                    'subject_category' => $subject->subject_category,
+                    'is_selected' => $subject->is_selected,
                 ])->all(),
             );
         });
@@ -187,11 +532,36 @@ class CatalogController extends Controller
         $data = $request->validate([
             'course_year' => ['required', 'integer', 'between:1,6'],
             'semester_no' => ['required', 'integer', 'between:1,12'],
+            'subject_category' => ['required', Rule::in(['mandatory', 'elective', 'optional'])],
+            'auditorium_hours' => ['nullable', 'integer', 'between:0,1000'],
+            'lecture_hours' => ['nullable', 'integer', 'between:0,1000'],
+            'exercise_hours' => ['nullable', 'integer', 'between:0,1000'],
+            'self_study_hours' => ['nullable', 'integer', 'between:0,1000'],
+            'control_type' => ['nullable', Rule::in(['И', 'ТО', 'П'])],
         ]);
+        $categoryChanged = $curriculumSubject->subject_category !== $data['subject_category'];
+        $data['is_selected'] = match (true) {
+            $data['subject_category'] === 'mandatory' => true,
+            $categoryChanged => false,
+            default => $curriculumSubject->is_selected,
+        };
         $curriculumSubject->update($data);
 
         return redirect()->route('catalog.curriculum-versions.show', $curriculumSubject->curriculum_version_id)
             ->with('status', 'Дисциплината е обновена в учебния план.');
+    }
+
+    public function updateCurriculumSubjectSelection(Request $request, CurriculumSubject $curriculumSubject): RedirectResponse
+    {
+        $data = $request->validate([
+            'is_selected' => ['required', 'boolean'],
+        ]);
+        $curriculumSubject->update(['is_selected' => (bool) $data['is_selected']]);
+
+        return redirect()->route('catalog.curriculum-versions.show', $curriculumSubject->curriculum_version_id)
+            ->with('status', $data['is_selected']
+                ? 'Дисциплината е включена в генерирането на разписанието.'
+                : 'Дисциплината е изключена от генерирането на разписанието.');
     }
 
     public function destroyCurriculumSubject(CurriculumSubject $curriculumSubject): RedirectResponse
@@ -218,7 +588,11 @@ class CatalogController extends Controller
         ]);
         $data['group_name'] = filled($data['group_name'] ?? null) ? trim($data['group_name']) : null;
 
-        StudentGroup::query()->create($data);
+        DB::transaction(function () use ($data): void {
+            Specialty::query()->whereKey($data['specialty_id'])->lockForUpdate()->firstOrFail();
+            $this->assertUniqueGroup($data);
+            StudentGroup::query()->create($data);
+        });
 
         return $this->saved(
             isset($data['curriculum_version_id'])
@@ -231,12 +605,26 @@ class CatalogController extends Controller
     public function updateGroup(Request $request, StudentGroup $group): RedirectResponse
     {
         $data = $request->validate([
+            'curriculum_version_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('curriculum_versions', 'id')->where('specialty_id', $group->specialty_id),
+            ],
             'group_name' => ['nullable', 'string', 'max:100'],
             'student_count' => ['required', 'integer', 'min:1', 'max:500'],
         ]);
         $data['group_name'] = filled($data['group_name'] ?? null) ? trim($data['group_name']) : null;
 
-        $group->update($data);
+        DB::transaction(function () use ($data, $group): void {
+            Specialty::query()->whereKey($group->specialty_id)->lockForUpdate()->firstOrFail();
+            $this->assertUniqueGroup([
+                'specialty_id' => $group->specialty_id,
+                'curriculum_version_id' => $data['curriculum_version_id'] ?? $group->curriculum_version_id,
+                'course_year' => $group->course_year,
+                'group_name' => $data['group_name'] ?? $group->group_name,
+            ], $group->id);
+            $group->update($data);
+        });
 
         return $this->saved('Данните за групата са обновени.', 'organization');
     }
@@ -249,16 +637,26 @@ class CatalogController extends Controller
         return $this->saved('Курсът и групата са изтрити заедно със свързаните занятия.', 'organization');
     }
 
+    public function destroyGroups(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'group_ids' => ['required', 'array', 'min:1'],
+            'group_ids.*' => ['required', 'integer', 'distinct', 'exists:student_groups,id'],
+        ]);
+
+        DB::transaction(function () use ($data): void {
+            StudentGroup::query()->whereKey($data['group_ids'])->get()->each->delete();
+            $this->deleteInvalidStudentFlows();
+        });
+
+        return $this->saved('Избраните курсове и групи са изтрити заедно със свързаните занятия.', 'organization');
+    }
+
     public function storeSubject(Request $request): RedirectResponse
     {
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:50'],
             'name' => ['required', 'string', 'max:255'],
-            'auditorium_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'lecture_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'exercise_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'self_study_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'control_type' => ['nullable', Rule::in(['И', 'ТО', 'П'])],
         ]);
 
         Subject::query()->create($data);
@@ -271,11 +669,6 @@ class CatalogController extends Controller
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:50'],
             'name' => ['required', 'string', 'max:255'],
-            'auditorium_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'lecture_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'exercise_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'self_study_hours' => ['required', 'integer', 'min:0', 'max:1000'],
-            'control_type' => ['nullable', Rule::in(['И', 'ТО', 'П'])],
         ]);
 
         $subject->update($data);
@@ -296,12 +689,18 @@ class CatalogController extends Controller
             'first_name' => ['required', 'string', 'max:100'],
             'last_name' => ['required', 'string', 'max:100'],
             'title' => ['nullable', 'string', 'max:100'],
-            'max_daily_hours' => ['required', 'integer', 'between:1,16'],
+            'department' => ['nullable', 'string', 'max:255'],
+            'max_daily_hours' => ['required', 'integer', 'between:1,10'],
             'weekly_workload_hours' => ['required', 'integer', 'between:0,80'],
         ]);
 
         $data['active'] = true;
-        $teacher = Teacher::query()->create($data);
+        $teacher = DB::transaction(function () use ($data): Teacher {
+            $teacher = Teacher::query()->create($data);
+            $teacher->assignDepartment($data['department'] ?? null);
+
+            return $teacher;
+        });
 
         return redirect()
             ->route('catalog.teachers.show', $teacher)
@@ -314,12 +713,18 @@ class CatalogController extends Controller
             'first_name' => ['required', 'string', 'max:100'],
             'last_name' => ['required', 'string', 'max:100'],
             'title' => ['nullable', 'string', 'max:100'],
-            'max_daily_hours' => ['required', 'integer', 'between:1,16'],
+            'department' => ['nullable', 'string', 'max:255'],
+            'max_daily_hours' => ['required', 'integer', 'between:1,10'],
             'weekly_workload_hours' => ['required', 'integer', 'between:0,80'],
             'active' => ['required', 'boolean'],
         ]);
 
-        $teacher->update($data);
+        DB::transaction(function () use ($teacher, $data): void {
+            $teacher->update($data);
+            if (array_key_exists('department', $data)) {
+                $teacher->assignDepartment($data['department']);
+            }
+        });
 
         return redirect()
             ->route('catalog.teachers.show', $teacher)
@@ -442,7 +847,11 @@ class CatalogController extends Controller
      */
     private function assertFlowGroupsOfferSubject(array $groupIds, int $subjectId): void
     {
-        $eligibleGroupCount = StudentGroup::query()
+        $groups = StudentGroup::query()
+            ->with(['specialty', 'curriculumVersion'])
+            ->whereIn('id', $groupIds)
+            ->get();
+        $eligibleGroupIds = StudentGroup::query()
             ->whereIn('id', $groupIds)
             ->whereNotNull('curriculum_version_id')
             ->whereExists(function ($query) use ($subjectId): void {
@@ -452,11 +861,30 @@ class CatalogController extends Controller
                     ->whereColumn('curriculum_subjects.course_year', 'student_groups.course_year')
                     ->where('curriculum_subjects.subject_id', $subjectId);
             })
-            ->count();
+            ->pluck('id')
+            ->all();
 
-        if ($eligibleGroupCount !== count(array_unique($groupIds))) {
+        $groupsWithoutSubject = $groups->whereNotIn('id', $eligibleGroupIds);
+        if ($groupsWithoutSubject->isNotEmpty()) {
+            $subjectName = Subject::query()->whereKey($subjectId)->value('name');
+            $groupDetails = $groupsWithoutSubject
+                ->map(function (StudentGroup $group): string {
+                    $groupLabel = $group->specialty?->name ?? 'Специалност не е зададена';
+                    $groupLabel .= ' · '.$group->course_year.' курс';
+                    if ($group->group_name !== null && $group->group_name !== '') {
+                        $groupLabel .= ' · група '.$group->group_name;
+                    }
+
+                    $planLabel = $group->curriculumVersion === null
+                        ? 'няма зададен учебен план'
+                        : 'план „'.$group->curriculumVersion->name.'“ ('.$group->curriculumVersion->version_year.')';
+
+                    return $groupLabel.' — '.$planLabel;
+                })
+                ->implode('; ');
+
             throw ValidationException::withMessages([
-                'student_group_ids' => 'Все групи в потока трябва да имат тази дисциплина в учебния си план.',
+                'student_group_ids' => 'Всички групи в потока трябва да изучават дисциплината „'.$subjectName.'“. Тя не е включена в учебния план за: '.$groupDetails.'. Проверете избраните групи и учебни планове.',
             ]);
         }
     }
@@ -469,6 +897,36 @@ class CatalogController extends Controller
                     ->orWhereHas('groups', null, '<', 2);
             })
             ->delete();
+    }
+
+    /**
+     * @param  array{specialty_id:int|string, curriculum_version_id:int|string|null, course_year:int, group_name:string|null}  $data
+     */
+    private function assertUniqueGroup(array $data, ?int $exceptGroupId = null): void
+    {
+        $curriculumVersionId = $data['curriculum_version_id'] ?? null;
+        $groupName = $data['group_name'] ?? null;
+        $query = StudentGroup::query()
+            ->where('specialty_id', $data['specialty_id'])
+            ->where('course_year', $data['course_year'])
+            ->when(
+                $curriculumVersionId === null,
+                fn ($groups) => $groups->whereNull('curriculum_version_id'),
+                fn ($groups) => $groups->where('curriculum_version_id', $curriculumVersionId),
+            )
+            ->when(
+                $groupName === null,
+                fn ($groups) => $groups->whereNull('group_name'),
+                fn ($groups) => $groups->where('group_name', $groupName),
+            )
+            ->when($exceptGroupId !== null, fn ($groups) => $groups->whereKeyNot($exceptGroupId));
+
+        if ($query->exists()) {
+            $field = $groupName === null ? 'course_year' : 'group_name';
+            throw ValidationException::withMessages([
+                $field => 'Вече съществува курс/група със същата специалност, план, курс и име.',
+            ]);
+        }
     }
 
     public function storeTeacherAbsence(Request $request, Teacher $teacher): RedirectResponse
@@ -547,9 +1005,35 @@ class CatalogController extends Controller
         return $this->saved('Данните за залата са обновени.', 'organization');
     }
 
+    public function destroyRoom(Room $room): RedirectResponse
+    {
+        $room->delete();
+
+        return $this->saved('Залата е изтрита. Занятията, които я използваха, остават без зададена зала.', 'organization');
+    }
+
     private function saved(string $message, string $tab = 'plans'): RedirectResponse
     {
         return redirect()->route('catalog.index', ['tab' => $tab])->with('status', $message);
+    }
+
+    /**
+     * @return array{string, string}
+     */
+    private function nextAcademicYearTerm(string $academicYear): array
+    {
+        preg_match('/^(\d{4})\/\d{4}$/', $academicYear, $matches);
+        $nextYear = (int) $matches[1] + 1;
+
+        return [$nextYear.'/'.($nextYear + 1), 'winter'];
+    }
+
+    private function previousAcademicYear(string $academicYear): string
+    {
+        preg_match('/^(\d{4})\/\d{4}$/', $academicYear, $matches);
+        $previousYear = (int) $matches[1] - 1;
+
+        return $previousYear.'/'.($previousYear + 1);
     }
 
     /**
@@ -576,7 +1060,7 @@ class CatalogController extends Controller
         $periods = [];
 
         foreach (explode(';', $value) as $period) {
-            preg_match('/^([1-3])\/([1-5])\/(\d{2}:\d{2})-(\d{2}:\d{2})$/', $period, $matches);
+            preg_match('/^([1-3])\/([1-7])\/(\d{2}:\d{2})-(\d{2}:\d{2})$/', $period, $matches);
 
             if ($matches[3] >= $matches[4]) {
                 throw ValidationException::withMessages([

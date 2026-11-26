@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AcademicTerm;
 use App\Models\CurriculumSubject;
 use App\Models\Room;
 use App\Models\ScheduleNote;
@@ -18,6 +19,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Response as ResponseFacade;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -26,36 +28,80 @@ class ScheduleController extends Controller
 {
     public function index(Request $request, ScheduleService $scheduleService): View
     {
+        $currentTerm = AcademicTerm::query()->where('status', AcademicTerm::CURRENT)->first();
+        $currentAcademicYear = $currentTerm?->academic_year ?? $this->defaultAcademicYear();
+        $academicYearOptions = collect([
+            $currentAcademicYear,
+            $this->nextAcademicYear(),
+        ])
+            ->concat(AcademicTerm::query()->pluck('academic_year'))
+            ->concat(TimetableEntry::query()->distinct()->orderByDesc('academic_year')->pluck('academic_year'))
+            ->concat(ScheduleNote::query()->distinct()->orderByDesc('academic_year')->pluck('academic_year'))
+            ->concat(DB::table('teacher_assignments')->whereNotNull('academic_year')->distinct()->orderByDesc('academic_year')->pluck('academic_year'))
+            ->filter()
+            ->unique()
+            ->sortByDesc(fn (string $year): int => (int) explode('/', $year)[0])
+            ->values();
+        $courseYearOptions = range(1, 4);
+
         $filters = $request->validate([
             'group_id' => ['nullable', 'integer', 'exists:student_groups,id'],
-            'academic_year' => ['nullable', 'string', 'max:20'],
+            'academic_year' => ['nullable', 'string', 'max:20', Rule::in($academicYearOptions->all())],
             'semester_type' => ['nullable', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
             'cycle_week' => ['nullable', 'integer', 'between:1,3'],
         ]);
+        $academicYear = $filters['academic_year'] ?? $currentAcademicYear;
+        $termForAcademicYear = AcademicTerm::query()
+            ->where('academic_year', $academicYear)
+            ->whereIn('status', [AcademicTerm::CURRENT, AcademicTerm::PLANNING])
+            ->orderByRaw('CASE WHEN status = ? THEN 0 ELSE 1 END', [AcademicTerm::CURRENT])
+            ->first();
+        $semesterType = $filters['semester_type']
+            ?? $termForAcademicYear?->semester_type
+            ?? $currentTerm?->semester_type
+            ?? 'winter';
+        $courseYear = (int) ($filters['course_year'] ?? 1);
+        $semesterNo = $courseYear * 2 - ($semesterType === 'winter' ? 1 : 0);
 
-        $groups = StudentGroup::query()
+        $groupsQuery = StudentGroup::query()
+            ->hideUnnumberedIfSubgroupsExist()
             ->with(['specialty', 'curriculumVersion'])
             ->orderBy('specialty_id')
             ->orderBy('course_year')
             ->orderBy('group_name')
-            ->get();
+            ->where('course_year', $courseYear);
+        $groupsQuery->where(function ($query) use ($semesterType, $semesterNo): void {
+            $query->whereHas('curriculumVersion.subjects', function ($subjects) use ($semesterNo): void {
+                $subjects->whereColumn('curriculum_subjects.course_year', 'student_groups.course_year')
+                    ->where('curriculum_subjects.semester_no', $semesterNo)
+                    ->where('curriculum_subjects.is_selected', true);
+            })
+                ->orWhereHas('timetableEntries', fn ($entries) => $entries
+                    ->where('semester_type', $semesterType))
+                ->orWhereHas('studentFlows.timetableEntries', fn ($entries) => $entries
+                    ->where('semester_type', $semesterType));
+        });
+        $groups = $groupsQuery->get();
 
         $selectedGroup = isset($filters['group_id'])
             ? $groups->firstWhere('id', (int) $filters['group_id'])
             : $groups->first();
-        $academicYear = $filters['academic_year'] ?? $this->defaultAcademicYear();
-        $semesterType = $filters['semester_type'] ?? 'winter';
+        $selectedTermStatus = AcademicTerm::query()
+            ->where('academic_year', $academicYear)
+            ->where('semester_type', $semesterType)
+            ->value('status');
+        $isHistoricalAcademicYear = $this->isHistoricalAcademicYear($academicYear, $semesterType);
         $cycleWeek = (int) ($filters['cycle_week'] ?? 1);
         $entries = collect();
         $curriculumSubjects = collect();
 
         if ($selectedGroup !== null) {
-            $semesterParity = $semesterType === 'winter' ? 1 : 0;
             $curriculumSubjects = CurriculumSubject::query()
                 ->with('subject')
                 ->where('curriculum_version_id', $selectedGroup->curriculum_version_id)
                 ->where('course_year', $selectedGroup->course_year)
-                ->whereRaw('semester_no % 2 = ?', [$semesterParity])
+                ->where('semester_no', $semesterNo)
                 ->orderBy('semester_no')
                 ->get();
             $entries = TimetableEntry::query()
@@ -66,17 +112,65 @@ class ScheduleController extends Controller
                 })
                 ->where('academic_year', $academicYear)
                 ->where('semester_type', $semesterType)
+                ->where('is_in_pool', false)
                 ->orderBy('weekday_no')
                 ->orderBy('cycle_week')
                 ->orderBy('start_time')
                 ->get();
+            $poolEntries = TimetableEntry::query()
+                ->with(['subject', 'teacher', 'room', 'studentFlow'])
+                ->where(function ($query) use ($selectedGroup): void {
+                    $query->where('group_id', $selectedGroup->id)
+                        ->orWhereHas('studentFlow.groups', fn ($groupsQuery) => $groupsQuery->whereKey($selectedGroup->id));
+                })
+                ->where('academic_year', $academicYear)
+                ->where('semester_type', $semesterType)
+                ->where('is_in_pool', true)
+                ->orderBy('cycle_week')
+                ->orderBy('weekday_no')
+                ->orderBy('start_time')
+                ->get();
+            $poolEntries = $poolEntries
+                ->groupBy(fn (TimetableEntry $entry): string => implode('|', [
+                    $entry->student_flow_id ? 'flow-'.$entry->student_flow_id : 'group-'.$entry->group_id,
+                    $entry->subject_id ? 'subject-'.$entry->subject_id : 'custom-'.mb_strtolower(trim((string) $entry->custom_subject_name)),
+                ]))
+                ->map(function ($entries): object {
+                    $blocks = $entries->sortBy('id')->values();
+
+                    return (object) [
+                        'entry' => $blocks->first(),
+                        'blocks' => $blocks,
+                        'block_count' => $blocks->count(),
+                        'all_standard_blocks' => $blocks->every(fn (TimetableEntry $block): bool => (int) $block->duration_hours === 4),
+                        'remaining_hours' => (int) $blocks->sum('duration_hours') * 5,
+                        'auditorium_hours' => (float) $blocks->sum('auditorium_hours') * 5,
+                        'coverage_types' => $blocks->pluck('coverage_type')
+                            ->filter()
+                            ->unique()
+                            ->map(fn (string $coverageType): string => $coverageType === 'lecture' ? 'Лекции' : 'Упражнения')
+                            ->values(),
+                        'teachers' => $blocks->map(fn (TimetableEntry $block): ?string => $block->teacher
+                            ? trim(($block->teacher->title ? $block->teacher->title.' ' : '').$block->teacher->first_name.' '.$block->teacher->last_name)
+                            : null)->filter()->unique()->values(),
+                        'has_manual_blocks' => $blocks->contains(fn (TimetableEntry $block): bool => $block->pool_reason !== 'auto'),
+                    ];
+                })
+                ->values();
         }
 
         return view('schedules.index', [
             'groups' => $groups,
             'selectedGroup' => $selectedGroup,
             'academicYear' => $academicYear,
+            'currentAcademicYear' => $currentAcademicYear,
+            'academicYearOptions' => $academicYearOptions,
+            'selectedTermStatus' => $selectedTermStatus,
+            'isHistoricalAcademicYear' => $isHistoricalAcademicYear,
             'semesterType' => $semesterType,
+            'courseYear' => $courseYear,
+            'semesterNo' => $semesterNo,
+            'courseYearOptions' => $courseYearOptions,
             'cycleWeek' => $cycleWeek,
             'curriculumSubjects' => $curriculumSubjects,
             'note' => $selectedGroup === null ? null : ScheduleNote::query()
@@ -85,6 +179,7 @@ class ScheduleController extends Controller
                 ->where('semester_type', $semesterType)
                 ->value('note'),
             'entries' => $entries,
+            'poolEntries' => $poolEntries ?? collect(),
             'teachers' => Teacher::query()->where('active', true)->orderBy('last_name')->get(),
             'rooms' => Room::query()->where('is_active', true)->orderBy('name')->get(),
             'studentFlows' => StudentFlow::query()->with('groups')->whereNotNull('subject_id')->orderBy('name')->get(),
@@ -97,6 +192,14 @@ class ScheduleController extends Controller
             'weekdays' => ScheduleService::WEEKDAYS,
             'scheduleTested' => session('schedule_tested', false),
             'scheduleTestWarnings' => session('schedule_test_warnings', []),
+            'teacherLoads' => TimetableEntry::query()
+                ->where('academic_year', $academicYear)
+                ->where('semester_type', $semesterType)
+                ->where('is_in_pool', false)
+                ->whereNotNull('teacher_id')
+                ->selectRaw('teacher_id, SUM(duration_hours) as scheduled_hours')
+                ->groupBy('teacher_id')
+                ->pluck('scheduled_hours', 'teacher_id'),
         ]);
     }
 
@@ -106,17 +209,67 @@ class ScheduleController extends Controller
             'group_id' => ['required', 'integer', 'exists:student_groups,id'],
             'academic_year' => ['required', 'string', 'max:20'],
             'semester_type' => ['required', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
         ]);
+        $this->assertEditableAcademicYear($data['academic_year'], $data['semester_type']);
 
         $group = StudentGroup::query()->findOrFail($data['group_id']);
         $result = $scheduleService->generateForGroup($group, $data['academic_year'], $data['semester_type']);
 
+        $status = 'Генерирани са '.count($result['entries']).' занятия във временния пул за ръчно подреждане.'
+            .' Вече поставените общи потоци са запазени на същото място.';
+        if ($result['unscheduled'] !== []) {
+            $status .= ' Някои занятия изискват допълнителна проверка.';
+        }
+
+        return redirect()->route('schedules.index', $this->scheduleIndexParameters($request))->with([
+            'status' => $status,
+        ]);
+    }
+
+    public function copyPreviousTerm(Request $request, ScheduleService $scheduleService): RedirectResponse
+    {
+        $data = $request->validate([
+            'group_id' => ['required', 'integer', 'exists:student_groups,id'],
+            'academic_year' => ['required', 'string', 'max:20'],
+            'semester_type' => ['required', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
+        ]);
+        $this->assertEditableAcademicYear($data['academic_year'], $data['semester_type']);
+        $group = StudentGroup::query()->findOrFail($data['group_id']);
+        $result = $scheduleService->copyPreviousTerm($group, $data['academic_year'], $data['semester_type']);
+
         return redirect()->route('schedules.index', [
-            'group_id' => $group->id,
-            'academic_year' => $data['academic_year'],
+            ...$this->scheduleIndexParameters($request),
             'semester_type' => $data['semester_type'],
-        ])->with([
-            'status' => 'Генерирани са '.count($result['entries']).' занятия.',
+        ])->with(
+            'status',
+            'Копирани са '.$result['copied'].' занятия от '.($data['semester_type'] === 'winter' ? 'зимния' : 'летния').' семестър '.$result['source_academic_year']
+                .' в '.$data['academic_year'].'. Вече поставените целеви потоци са запазени.',
+        );
+    }
+
+    public function refresh(Request $request, ScheduleService $scheduleService): RedirectResponse
+    {
+        $data = $request->validate([
+            'group_id' => ['required', 'integer', 'exists:student_groups,id'],
+            'academic_year' => ['required', 'string', 'max:20'],
+            'semester_type' => ['required', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
+        ]);
+        $this->assertEditableAcademicYear($data['academic_year'], $data['semester_type']);
+        $group = StudentGroup::query()->findOrFail($data['group_id']);
+        $result = $scheduleService->refreshForGroup($group, $data['academic_year'], $data['semester_type']);
+        $message = 'Разписанието е презаредено без преместване на запазените занятия.'
+            .' Добавени в пула: '.$result['added'].'. Преместени в пула: '.$result['pooled'].'. Премахнати излишни автоматични блокове: '.$result['removed'].'.';
+
+        if ($result['messages'] !== []) {
+            $message .= ' '.implode(' ', $result['messages']);
+        }
+
+        return redirect()->route('schedules.index', $this->scheduleIndexParameters($request))->with([
+            'status' => $message,
+            'schedule_refresh_warnings' => array_values(array_unique($result['warnings'])),
         ]);
     }
 
@@ -126,15 +279,12 @@ class ScheduleController extends Controller
             'group_id' => ['required', 'integer', 'exists:student_groups,id'],
             'academic_year' => ['required', 'string', 'max:20'],
             'semester_type' => ['required', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
         ]);
         $group = StudentGroup::query()->findOrFail($data['group_id']);
         $warnings = $scheduleService->testSchedule($group, $data['academic_year'], $data['semester_type']);
 
-        return redirect()->route('schedules.index', [
-            'group_id' => $group->id,
-            'academic_year' => $data['academic_year'],
-            'semester_type' => $data['semester_type'],
-        ])->with([
+        return redirect()->route('schedules.index', $this->scheduleIndexParameters($request))->with([
             'schedule_tested' => true,
             'schedule_test_warnings' => $warnings,
             'status' => $warnings === []
@@ -180,12 +330,14 @@ class ScheduleController extends Controller
 
     public function update(Request $request, TimetableEntry $entry, ScheduleService $scheduleService): RedirectResponse|JsonResponse
     {
+        $this->assertEditableAcademicYear($entry->academic_year, $entry->semester_type);
         $data = $request->validate([
             'cycle_week' => ['required', 'integer', 'between:1,3'],
             'weekday_no' => ['required', 'integer', 'between:1,7'],
+            'day_part' => ['sometimes', 'in:morning,afternoon,evening'],
             'start_time' => ['required', 'date_format:H:i'],
             'end_time' => ['required', 'date_format:H:i', 'after:start_time'],
-            'duration_hours' => ['required', 'integer', 'between:1,16'],
+            'duration_hours' => ['nullable', 'integer', 'between:1,16'],
             'teacher_id' => ['nullable', 'integer', 'exists:teachers,id'],
             'room_id' => ['nullable', 'integer', 'exists:rooms,id'],
             'coverage_type' => ['nullable', 'in:lecture,exercise'],
@@ -193,12 +345,14 @@ class ScheduleController extends Controller
             'custom_subject_name' => ['nullable', 'string', 'max:255'],
             'note' => ['nullable', 'string', 'max:2000'],
             'locked' => ['sometimes', 'boolean'],
+            'is_in_pool' => ['sometimes', 'boolean'],
         ]);
 
         $data['teacher_id'] = isset($data['teacher_id']) ? (int) $data['teacher_id'] : null;
         $data['room_id'] = isset($data['room_id']) ? (int) $data['room_id'] : null;
         $data['start_time'] .= ':00';
         $data['end_time'] .= ':00';
+        $data['duration_hours'] = $scheduleService->teachingHours($data['start_time'], $data['end_time']);
         if (isset($data['student_flow_id'])) {
             $flow = StudentFlow::query()->with('groups')->findOrFail($data['student_flow_id']);
             if (
@@ -211,20 +365,43 @@ class ScheduleController extends Controller
                 ]);
             }
         }
+
         $data['locked'] = $request->boolean('locked');
 
-        $scheduleService->moveEntry($entry, $data);
-
-        if ($request->expectsJson()) {
-            return response()->json(['message' => 'Занятието е преместено.']);
+        $entry = $scheduleService->moveEntry($entry, $data);
+        $automaticallyPlaced = (int) $entry->getAttribute('auto_placed_count');
+        $stillInPool = (int) $entry->getAttribute('auto_pending_count');
+        $status = 'Промените са запазени.';
+        if ($automaticallyPlaced > 0) {
+            $status .= ' Автоматично са разпределени още '.$automaticallyPlaced.' блока по следващите свободни дни.';
+        }
+        if ($stillInPool > 0) {
+            $status .= ' '.$stillInPool.' блока останаха в пула заради липса на съвместими свободни места.';
         }
 
-        return redirect()->route('schedules.index', $request->only([
-            'group_id',
-            'academic_year',
-            'semester_type',
-            'cycle_week',
-        ]))->with('status', 'Промените са запазени.');
+        if ($request->expectsJson()) {
+            return response()->json(['message' => $status]);
+        }
+
+        return redirect()->route('schedules.index', [
+            ...$this->scheduleIndexParameters($request),
+            'cycle_week' => $request->input('cycle_week'),
+        ])->with('status', $status);
+    }
+
+    public function park(Request $request, TimetableEntry $entry, ScheduleService $scheduleService): RedirectResponse|JsonResponse
+    {
+        $this->assertEditableAcademicYear($entry->academic_year, $entry->semester_type);
+        $scheduleService->parkEntry($entry);
+
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'Занятието е преместено във временния пул.']);
+        }
+
+        return redirect()->route('schedules.index', [
+            ...$this->scheduleIndexParameters($request),
+            'cycle_week' => $request->input('cycle_week'),
+        ])->with('status', 'Занятието е преместено във временния пул за ръчно преразпределяне.');
     }
 
     public function storeManualEntry(Request $request, ScheduleService $scheduleService): RedirectResponse
@@ -233,11 +410,12 @@ class ScheduleController extends Controller
             'group_id' => ['required', 'integer', 'exists:student_groups,id'],
             'academic_year' => ['required', 'string', 'max:20'],
             'semester_type' => ['required', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
             'cycle_week' => ['required', 'integer', 'between:1,3'],
             'weekday_no' => ['required', 'integer', 'between:1,7'],
             'start_time' => ['required', 'date_format:H:i'],
             'end_time' => ['required', 'date_format:H:i', 'after:start_time'],
-            'duration_hours' => ['required', 'integer', 'between:1,16'],
+            'duration_hours' => ['nullable', 'integer', 'between:1,16'],
             'subject_id' => ['nullable', 'integer', 'exists:subjects,id'],
             'custom_subject_name' => ['required_without:subject_id', 'nullable', 'string', 'max:255'],
             'teacher_id' => ['nullable', 'integer', 'exists:teachers,id'],
@@ -246,12 +424,14 @@ class ScheduleController extends Controller
             'student_flow_id' => ['nullable', 'integer', 'exists:student_flows,id'],
             'note' => ['nullable', 'string', 'max:2000'],
         ]);
+        $this->assertEditableAcademicYear($data['academic_year'], $data['semester_type']);
         $data['group_id'] = (int) $data['group_id'];
         $data['subject_id'] = isset($data['subject_id']) ? (int) $data['subject_id'] : null;
         $data['teacher_id'] = isset($data['teacher_id']) ? (int) $data['teacher_id'] : null;
         $data['room_id'] = isset($data['room_id']) ? (int) $data['room_id'] : null;
         $data['start_time'] .= ':00';
         $data['end_time'] .= ':00';
+        $data['duration_hours'] = $scheduleService->teachingHours($data['start_time'], $data['end_time']);
         if (isset($data['student_flow_id'])) {
             $flow = StudentFlow::query()->with('groups')->findOrFail($data['student_flow_id']);
             if (
@@ -268,6 +448,7 @@ class ScheduleController extends Controller
         $entry = $scheduleService->addManualEntry($data);
 
         return redirect()->route('schedules.index', [
+            ...$this->scheduleIndexParameters($request),
             'group_id' => $entry->group_id,
             'academic_year' => $entry->academic_year,
             'semester_type' => $entry->semester_type,
@@ -281,8 +462,10 @@ class ScheduleController extends Controller
             'group_id' => ['required', 'integer', 'exists:student_groups,id'],
             'academic_year' => ['required', 'string', 'max:20'],
             'semester_type' => ['required', 'in:winter,summer'],
+            'course_year' => ['nullable', 'integer', 'between:1,4'],
             'note' => ['nullable', 'string', 'max:5000'],
         ]);
+        $this->assertEditableAcademicYear($data['academic_year'], $data['semester_type']);
         ScheduleNote::query()->updateOrCreate(
             [
                 'group_id' => $data['group_id'],
@@ -292,34 +475,21 @@ class ScheduleController extends Controller
             ['note' => $data['note'] ?? null],
         );
 
-        return redirect()->route('schedules.index', $request->only([
-            'group_id',
-            'academic_year',
-            'semester_type',
-            'cycle_week',
-        ]))->with('status', 'Бележката към графика е запазена.');
+        return redirect()->route('schedules.index', [
+            ...$this->scheduleIndexParameters($request),
+            'cycle_week' => $request->input('cycle_week'),
+        ])->with('status', 'Бележката към графика е запазена.');
     }
 
     public function destroy(Request $request, TimetableEntry $entry, ScheduleService $scheduleService): RedirectResponse
     {
-        if ($entry->locked) {
-            throw ValidationException::withMessages([
-                'schedule' => 'Отключете занятието, преди да го премахнете.',
-            ]);
-        }
+        $this->assertEditableAcademicYear($entry->academic_year, $entry->semester_type);
+        $scheduleService->parkEntry($entry, 'Ръчно премахване');
 
-        $group = $entry->group;
-        $academicYear = $entry->academic_year;
-        $semesterType = $entry->semester_type;
-        $entry->delete();
-        $scheduleService->recordRevision($group, $academicYear, $semesterType, 'Ръчно премахване');
-
-        return redirect()->route('schedules.index', $request->only([
-            'group_id',
-            'academic_year',
-            'semester_type',
-            'cycle_week',
-        ]))->with('status', 'Занятието е премахнато.');
+        return redirect()->route('schedules.index', [
+            ...$this->scheduleIndexParameters($request),
+            'cycle_week' => $request->input('cycle_week'),
+        ])->with('status', 'Занятието е преместено във временния пул и може да бъде върнато в разписанието.');
     }
 
     public function exportPdf(Request $request, StudentGroup $group): Response
@@ -443,6 +613,7 @@ class ScheduleController extends Controller
             })
             ->where('academic_year', $academicYear)
             ->where('semester_type', $semesterType)
+            ->where('is_in_pool', false)
             ->orderBy('cycle_week')
             ->orderBy('weekday_no')
             ->orderBy('start_time')
@@ -451,9 +622,67 @@ class ScheduleController extends Controller
 
     private function defaultAcademicYear(): string
     {
-        $year = now()->year;
+        $year = now()->month >= 9 ? now()->year : now()->year - 1;
 
         return $year.'/'.($year + 1);
+    }
+
+    private function nextAcademicYear(): string
+    {
+        $year = (int) explode('/', $this->defaultAcademicYear())[0] + 1;
+
+        return $year.'/'.($year + 1);
+    }
+
+    private function isHistoricalAcademicYear(string $academicYear, ?string $semesterType = null): bool
+    {
+        if ($semesterType !== null) {
+            $termStatus = AcademicTerm::query()
+                ->where('academic_year', $academicYear)
+                ->where('semester_type', $semesterType)
+                ->value('status');
+            if ($termStatus !== null) {
+                return $termStatus === AcademicTerm::ARCHIVED;
+            }
+        }
+
+        return (int) explode('/', $academicYear)[0] < (int) explode('/', $this->defaultAcademicYear())[0];
+    }
+
+    private function assertEditableAcademicYear(string $academicYear, ?string $semesterType = null): void
+    {
+        if ($this->isHistoricalAcademicYear($academicYear, $semesterType)) {
+            throw ValidationException::withMessages([
+                'academic_year' => 'Архивираните семестри са достъпни само за справка.',
+            ]);
+        }
+    }
+
+    /**
+     * @return array{group_id?:mixed, academic_year?:mixed, semester_type?:mixed, course_year?:mixed}
+     */
+    private function scheduleIndexParameters(Request $request): array
+    {
+        $parameters = [];
+        $groupId = filter_var($request->input('group_id'), FILTER_VALIDATE_INT);
+        $courseYear = filter_var($request->input('course_year'), FILTER_VALIDATE_INT);
+        $academicYear = $request->input('academic_year');
+        $semesterType = $request->input('semester_type');
+
+        if ($groupId !== false && $groupId > 0) {
+            $parameters['group_id'] = $groupId;
+        }
+        if (is_string($academicYear) && strlen($academicYear) <= 20) {
+            $parameters['academic_year'] = $academicYear;
+        }
+        if (in_array($semesterType, ['winter', 'summer'], true)) {
+            $parameters['semester_type'] = $semesterType;
+        }
+        if ($courseYear !== false && $courseYear >= 1 && $courseYear <= 4) {
+            $parameters['course_year'] = $courseYear;
+        }
+
+        return $parameters;
     }
 
     /**

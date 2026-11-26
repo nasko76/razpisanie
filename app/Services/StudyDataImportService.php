@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CurriculumSubject;
 use App\Models\CurriculumVersion;
 use App\Models\Specialty;
+use App\Models\StudentFlow;
 use App\Models\StudentGroup;
 use App\Models\Subject;
 use App\Models\Teacher;
@@ -85,6 +86,7 @@ class StudyDataImportService
             $skipped = 0;
             $createdSubjects = [];
             $createdTeachers = [];
+            $activeFlows = [];
 
             foreach ($preview['rows'] as $index => $row) {
                 if ($preview['kind'] === 'curriculum') {
@@ -104,31 +106,41 @@ class StudyDataImportService
                         ->where('course_year', $row['course_year'])
                         ->exists();
 
-                    $subject->update([
+                    $curriculumSubject = CurriculumSubject::query()->firstOrNew([
+                        'curriculum_version_id' => $version->id,
+                        'subject_id' => $subject->id,
+                        'semester_no' => $row['semester_no'],
+                        'course_year' => $row['course_year'],
+                    ]);
+                    $wasExisting = $curriculumSubject->exists;
+                    $curriculumSubject->fill([
+                        'subject_category' => $row['subject_category'],
                         'auditorium_hours' => $row['auditorium_hours'] ?? $row['contact_hours'] ?? 0,
                         'lecture_hours' => $row['lecture_hours'] ?? 0,
                         'exercise_hours' => $row['exercise_hours'] ?? 0,
                         'self_study_hours' => $row['self_study_hours'] ?? 0,
                         'control_type' => $row['normalized_control_type'],
-                    ]);
-
-                    if ($exists) {
-                        $skipped++;
-
-                        continue;
-                    }
-
-                    CurriculumSubject::query()->create([
-                        'curriculum_version_id' => $version->id,
-                        'subject_id' => $subject->id,
-                        'semester_no' => $row['semester_no'],
-                        'course_year' => $row['course_year'],
                         'source_data' => [
                             'columns' => $row['source'],
                             'warnings' => $row['warnings'],
                         ],
                     ]);
-                    $created++;
+                    if (! $wasExisting) {
+                        $curriculumSubject->is_selected = $row['subject_category'] === 'mandatory';
+                    }
+
+                    if ($exists && ! $curriculumSubject->isDirty()) {
+                        $skipped++;
+
+                        continue;
+                    }
+
+                    $curriculumSubject->save();
+                    if ($wasExisting) {
+                        $updated++;
+                    } else {
+                        $created++;
+                    }
 
                     continue;
                 }
@@ -144,13 +156,55 @@ class StudyDataImportService
 
                 $subject = $this->resolveSubject($subjectChoice, $row['subject_candidates'], $row, $createdSubjects);
                 $teacher = $this->resolveTeacher($teacherChoice, $row['teacher_candidates'], $row, $createdTeachers);
+                $teacherUpdates = [];
+                $departmentName = trim((string) ($row['department_name'] ?? ''));
+                if ($departmentName !== '') {
+                    if ($teacher->department !== $departmentName || $teacher->departmentRecord?->name !== $departmentName) {
+                        $teacher->assignDepartment($departmentName);
+                    }
+                }
                 if ($preview['employment_category'] === 'honorary') {
-                    $teacher->forceFill([
-                        'title' => $this->honoraryTeacherTitle($teacher->title),
-                    ])->save();
+                    $teacherUpdates['title'] = $this->honoraryTeacherTitle($teacher->title);
+                }
+                if ($teacherUpdates !== []) {
+                    $teacher->forceFill($teacherUpdates)->save();
                 }
                 $specialty = $this->resolveSpecialty($row['specialty_name']);
                 $group = $this->resolveStudentGroup($specialty, $row);
+                $flowKey = implode('|', [
+                    $subject->id,
+                    $row['course_year'],
+                    $row['semester_no'],
+                    $row['coverage_type'],
+                ]);
+                $studentFlowId = null;
+                if ($row['flow_role'] === 'leader') {
+                    $baseName = mb_substr($subject->name, 0, 230).' - поток';
+                    $flow = StudentFlow::query()
+                        ->where('subject_id', $subject->id)
+                        ->whereHas('groups', fn ($groups) => $groups->whereKey($group->id))
+                        ->get()
+                        ->first(fn (StudentFlow $existingFlow): bool => $existingFlow->name === $baseName
+                            || preg_match('/^'.preg_quote($baseName, '/').' \(\d+\)$/u', $existingFlow->name) === 1);
+                    if ($flow === null) {
+                        $flowName = $baseName;
+                        $suffix = 2;
+                        while (StudentFlow::query()->where('name', $flowName)->exists()) {
+                            $suffixText = ' ('.$suffix++.')';
+                            $flowName = mb_substr($baseName, 0, 255 - mb_strlen($suffixText)).$suffixText;
+                        }
+                        $flow = StudentFlow::query()->create([
+                            'name' => $flowName,
+                            'subject_id' => $subject->id,
+                        ]);
+                    }
+                    $flow->groups()->syncWithoutDetaching([$group->id]);
+                    $activeFlows[$flowKey] = $flow;
+                    $studentFlowId = $flow->id;
+                } elseif ($row['flow_role'] === 'member' && isset($activeFlows[$flowKey])) {
+                    $activeFlows[$flowKey]->groups()->syncWithoutDetaching([$group->id]);
+                    $studentFlowId = $activeFlows[$flowKey]->id;
+                }
                 $assignment = TeacherAssignment::query()->firstOrNew([
                     'teacher_id' => $teacher->id,
                     'subject_id' => $subject->id,
@@ -165,6 +219,7 @@ class StudyDataImportService
                 $wasExisting = $assignment->exists;
                 $assignment->fill([
                     'planned_hours' => $row['planned_hours'],
+                    'student_flow_id' => $studentFlowId,
                     'source_data' => [
                         'columns' => $row['source'],
                         'warnings' => $row['warnings'],
@@ -212,10 +267,30 @@ class StudyDataImportService
 
         $subjects = Subject::query()->get(['id', 'code', 'name']);
         $result = [];
+        $currentCategory = 'mandatory';
 
         foreach ($dataRows as $cells) {
-            $source = $this->sourceColumns($headers, $cells);
             $name = $this->cell($cells, $indexes['name']);
+            $normalizedName = $this->normalize($name);
+            $isSemesterSummary = preg_match('/^всичко за .+ семестър всички$/u', $normalizedName) === 1;
+            $boldText = $this->normalize(implode(' ', array_column(
+                array_filter($cells, fn (array $cell): bool => $cell['bold']),
+                'text',
+            )));
+            if ($isSemesterSummary) {
+                $currentCategory = 'mandatory';
+            } elseif (str_contains($boldText, 'избираем')) {
+                $currentCategory = 'elective';
+
+                continue;
+            } elseif (str_contains($boldText, 'факултатив')) {
+                $currentCategory = 'optional';
+
+                continue;
+            } elseif (array_filter($cells, fn (array $cell): bool => $cell['bold']) !== []) {
+                continue;
+            }
+            $source = $this->sourceColumns($headers, $cells);
             $code = $this->cell($cells, $indexes['code']);
 
             if ($name === '' && $code === '') {
@@ -236,14 +311,9 @@ class StudyDataImportService
             $scheduledHours = $this->number($this->cell($cells, $indexes['scheduled_hours']));
             $controlType = $this->cell($cells, $indexes['control_type']) ?: null;
             $normalizedControlType = $this->normalizeControlType($controlType);
+            $subjectCategory = $this->curriculumSubjectCategory($name, $currentCategory);
             $candidateSubjects = $this->findSubjectCandidates($subjects, $code, $name);
             $warnings = [];
-            $isSemesterSummary = $code === '0'
-                && preg_match(
-                    '/^(?:всичко за )?(?:първи|втори|трети|четвърти|пети|шести|седми|осми) семестър всички$/u',
-                    $this->normalize($name),
-                ) === 1;
-
             if ($semesterNo === null) {
                 $warnings[] = 'Не е разпознат валиден номер на семестър; редът не може да бъде записан.';
             }
@@ -301,6 +371,8 @@ class StudyDataImportService
                 'scheduled_hours' => $scheduledHours,
                 'control_type' => $controlType,
                 'normalized_control_type' => $normalizedControlType,
+                'subject_category' => $subjectCategory,
+                'default_skip' => $subjectCategory !== 'mandatory' && ($auditoriumHours === null || $auditoriumHours === 0),
                 'subject_candidates' => $candidateSubjects,
                 'status' => $duplicate ? 'already_imported' : $this->candidateStatus($candidateSubjects),
                 'valid' => $name !== ''
@@ -315,6 +387,19 @@ class StudyDataImportService
         }
 
         return $result;
+    }
+
+    private function curriculumSubjectCategory(string $name, string $currentCategory = 'mandatory'): string
+    {
+        $normalizedName = $this->normalize($name);
+
+        return match (true) {
+            str_starts_with($normalizedName, 'избираема дисциплина'),
+            str_starts_with($normalizedName, 'избираеми дисциплини') => 'elective',
+            str_starts_with($normalizedName, 'факултативна дисциплина'),
+            str_starts_with($normalizedName, 'факултативни дисциплини') => 'optional',
+            default => $currentCategory,
+        };
     }
 
     /**
@@ -348,7 +433,7 @@ class StudyDataImportService
             }
 
             $foundPlanAzTable = true;
-            $context = $contexts[$tableIndex] ?? ['teacher_name' => '', 'total_assigned_hours' => null, 'header_text' => ''];
+            $context = $contexts[$tableIndex] ?? ['teacher_name' => '', 'total_assigned_hours' => null, 'header_text' => '', 'department_name' => null];
             $teacherName = $context['teacher_name'];
             $teacher = $this->splitTeacherName($teacherName);
             if ($teacher !== null && $employmentCategory === 'honorary') {
@@ -373,6 +458,8 @@ class StudyDataImportService
                 $coverageType = $this->normalizeCoverageType($coverageLabel);
                 $plannedHours = $this->planAzNumber($this->cell($cells, $indexes['planned_hours']));
                 $studentCount = $this->planAzNumber($this->cell($cells, $indexes['student_count']));
+                $flowMarker = trim((string) (end($cells)['text'] ?? ''));
+                $flowRole = $this->planAzFlowRole($flowMarker);
                 $source = $this->sourceColumns($headers, $cells);
                 $warnings = [];
 
@@ -392,11 +479,14 @@ class StudyDataImportService
                 if ($coverageType === null) {
                     $warnings[] = 'Колоната „Л/У“ трябва да указва лекции или упражнения.';
                 }
-                if ($plannedHours === null) {
+                if ($plannedHours === null && $flowRole !== 'member') {
                     $warnings[] = 'Не са разпознати планираните часове от колоната „Пл.ч.“.';
                 }
                 if ($studentCount === null && $indexes['student_count'] !== null) {
                     $warnings[] = 'Броят на студентите не е разпознат; при създаване на групата ще бъде 0.';
+                }
+                if ($context['department_name'] !== null && mb_strlen($context['department_name']) > 255) {
+                    $warnings[] = 'Името на катедрата надвишава допустимата дължина.';
                 }
                 if ($candidateTeachers === []) {
                     $warnings[] = 'Преподавателят не е намерен и ще бъде създаден след потвърждение.';
@@ -417,11 +507,14 @@ class StudyDataImportService
                     'teacher_name' => $teacherName,
                     'teacher_parts' => $teacher,
                     'teacher_candidates' => $candidateTeachers,
+                    'department_name' => $context['department_name'],
                     'specialty_name' => $specialtyName,
                     'course_year' => $courseYear !== null && $courseYear >= 1 && $courseYear <= 6 ? $courseYear : null,
                     'semester_no' => $semesterNo !== null && $semesterNo >= 1 && $semesterNo <= 12 ? $semesterNo : null,
                     'group_name' => $groupName,
                     'student_count' => $studentCount !== null && $studentCount <= 10000 ? $studentCount : 0,
+                    'flow_marker' => $flowMarker,
+                    'flow_role' => $flowRole,
                     'coverage_type' => $coverageType,
                     'coverage_label' => $coverageLabel,
                     'planned_hours' => $plannedHours,
@@ -440,9 +533,10 @@ class StudyDataImportService
                         && $courseYear !== null && $courseYear >= 1 && $courseYear <= 6
                         && $semesterNo !== null && $semesterNo >= 1 && $semesterNo <= 12
                         && $coverageType !== null
-                        && $plannedHours !== null
+                        && ($plannedHours !== null || $flowRole === 'member')
                         && mb_strlen($subjectName) <= 255
                         && mb_strlen($specialtyName) <= 255
+                        && ($context['department_name'] === null || mb_strlen($context['department_name']) <= 255)
                         && mb_strlen($teacherName) <= 255
                         && mb_strlen($groupName ?? '') <= 255,
                     'warnings' => $warnings,
@@ -539,7 +633,7 @@ class StudyDataImportService
     }
 
     /**
-     * @return array<int, array{teacher_name: string, total_assigned_hours: int|null, header_text: string}>
+     * @return array<int, array{teacher_name: string, total_assigned_hours: int|null, header_text: string, department_name: string|null}>
      */
     private function planAzTableContexts(string $html): array
     {
@@ -643,14 +737,19 @@ class StudyDataImportService
             if (preg_match('/възложен(?:и)?(?:\s+и\s+редуциран\w*)?[^0-9]{0,40}([0-9]{1,4})/iu', $headerText, $matches) === 1) {
                 $totalAssignedHours = (int) $matches[1];
             }
+            $departmentName = null;
+            if (preg_match('/Катедра\s*[:\-]?\s*["«„]([^"»”„“]+)["»”"]?/iu', $headerText, $matches) === 1) {
+                $departmentName = trim($matches[1]);
+            }
 
-            $contexts[] = compact('teacherName', 'totalAssignedHours', 'headerText');
+            $contexts[] = compact('teacherName', 'totalAssignedHours', 'headerText', 'departmentName');
         }
 
         return array_map(fn (array $context): array => [
             'teacher_name' => $context['teacherName'],
             'total_assigned_hours' => $context['totalAssignedHours'],
             'header_text' => $context['headerText'],
+            'department_name' => $context['departmentName'],
         ], $contexts);
     }
 
@@ -1024,8 +1123,11 @@ class StudyDataImportService
     private function cleanSpecialtyName(string $name): string
     {
         $name = trim($this->repairMojibake(str_replace("\u{00A0}", ' ', $name)));
+        $name = preg_replace('/\s*-\s*ССО\s*$/iu', '', $name) ?? $name;
+        $name = preg_replace('/\s+Вече\s*няма\s+такава\s*$/iu', '', $name) ?? $name;
+        $name = preg_replace('/^Изящни\s+изкуства\s*-\s*/iu', '', $name) ?? $name;
 
-        return trim(preg_replace('/\s*-\s*ССО\s*$/iu', '', $name) ?? $name);
+        return trim($name);
     }
 
     private function cleanGroupName(string $name): ?string
@@ -1055,11 +1157,21 @@ class StudyDataImportService
      */
     private function resolveStudentGroup(Specialty $specialty, array $row): StudentGroup
     {
-        $curriculumVersion = $specialty->curriculumVersions()
+        Specialty::query()->whereKey($specialty->id)->lockForUpdate()->firstOrFail();
+
+        $academicStartYear = (int) explode('/', (string) ($row['academic_year'] ?? ''))[0];
+        $targetVersionYear = $academicStartYear > 0
+            ? $academicStartYear - (int) $row['course_year'] + 1
+            : null;
+        $curriculumVersion = $targetVersionYear === null
+            ? null
+            : $specialty->curriculumVersions()->where('version_year', $targetVersionYear)->first();
+        $curriculumVersion ??= $specialty->curriculumVersions()
             ->where('is_active', true)
             ->orderByDesc('version_year')
             ->orderByDesc('id')
             ->first();
+        $groupName = filled($row['group_name'] ?? null) ? trim((string) $row['group_name']) : null;
 
         $groupQuery = StudentGroup::query()
             ->where('specialty_id', $specialty->id)
@@ -1069,10 +1181,10 @@ class StudyDataImportService
         } else {
             $groupQuery->where('curriculum_version_id', $curriculumVersion->id);
         }
-        if ($row['group_name'] === null) {
+        if ($groupName === null) {
             $groupQuery->whereNull('group_name');
         } else {
-            $groupQuery->where('group_name', $row['group_name']);
+            $groupQuery->where('group_name', $groupName);
         }
 
         $group = $groupQuery->orderBy('id')->first();
@@ -1082,7 +1194,7 @@ class StudyDataImportService
                 'specialty_id' => $specialty->id,
                 'curriculum_version_id' => $curriculumVersion?->id,
                 'course_year' => $row['course_year'],
-                'group_name' => $row['group_name'],
+                'group_name' => $groupName,
                 'student_count' => $row['student_count'],
             ]);
         }
@@ -1099,6 +1211,9 @@ class StudyDataImportService
         $normalized = $this->normalize($value ?? '');
 
         return match (true) {
+            in_array($normalized, ['и', 'и.'], true) => 'И',
+            in_array($normalized, ['то', 'т о', 'то.'], true) => 'ТО',
+            in_array($normalized, ['п', 'п.'], true) => 'П',
             str_contains($normalized, 'изпит') => 'И',
             str_contains($normalized, 'текущ') => 'ТО',
             str_contains($normalized, 'продължаващ') => 'П',
@@ -1314,6 +1429,17 @@ class StudyDataImportService
             in_array($this->normalize($value), ['у', 'упр', 'упражнения', 'упражнение', 'exercise'], true) => 'exercise',
             default => null,
         };
+    }
+
+    private function planAzFlowRole(string $marker): ?string
+    {
+        $normalized = $this->normalize($marker);
+
+        if (preg_match('/(?:^| )в поток(?: |$)/u', $normalized) === 1) {
+            return 'member';
+        }
+
+        return str_contains($normalized, 'поток') ? 'leader' : null;
     }
 
     private function repairMojibake(string $value): string

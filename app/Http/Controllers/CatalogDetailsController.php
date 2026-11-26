@@ -8,6 +8,7 @@ use App\Models\StudentFlow;
 use App\Models\Subject;
 use App\Models\Teacher;
 use App\Models\TeacherAssignment;
+use App\Models\TimetableEntry;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
 
@@ -29,7 +30,7 @@ class CatalogDetailsController extends Controller
             ->orderBy('subject_id')
             ->get();
         $assignments = TeacherAssignment::query()
-            ->with(['teacher', 'studentFlow.groups', 'studentFlow.subject'])
+            ->with(['teacher', 'studentGroup', 'studentFlow.groups', 'studentFlow.subject'])
             ->where(function ($query) use ($curriculumVersion): void {
                 $query->where('curriculum_version_id', $curriculumVersion->id)
                     ->orWhereHas('studentGroup', fn ($groups) => $groups
@@ -50,6 +51,12 @@ class CatalogDetailsController extends Controller
 
     public function teacher(Teacher $teacher): View
     {
+        $user = auth()->user();
+        $isDepartmentHead = $user?->hasRole('department_head') && ! $user->hasRole('admin');
+        if ($isDepartmentHead) {
+            abort_unless(filled($user->department) && $teacher->department === $user->department, 403);
+        }
+
         $teacher->load(['dayPreferences', 'absences']);
         $assignments = TeacherAssignment::query()
             ->with(['subject', 'curriculumVersion.specialty', 'studentFlow.subject', 'studentGroup.specialty'])
@@ -75,6 +82,21 @@ class CatalogDetailsController extends Controller
             ->orderBy('semester_no')
             ->get();
         $studentFlows = StudentFlow::query()->with(['groups.specialty', 'subject'])->whereNotNull('subject_id')->orderBy('name')->get();
+        $teacherScheduleLoads = TimetableEntry::query()
+            ->where('teacher_id', $teacher->id)
+            ->with([
+                'subject',
+                'group.specialty',
+                'group.curriculumVersion.subjects',
+                'studentFlow.groups.specialty',
+                'studentFlow.groups.curriculumVersion.subjects',
+            ])
+            ->orderByDesc('academic_year')
+            ->orderBy('semester_type')
+            ->orderBy('cycle_week')
+            ->orderBy('weekday_no')
+            ->orderBy('start_time')
+            ->get();
 
         return view('admin.catalog.teacher', compact(
             'teacher',
@@ -83,6 +105,8 @@ class CatalogDetailsController extends Controller
             'days',
             'curriculumSubjects',
             'studentFlows',
+            'teacherScheduleLoads',
+            'isDepartmentHead',
         ));
     }
 

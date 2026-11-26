@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Teacher extends Model
@@ -30,6 +31,7 @@ class Teacher extends Model
         'first_name',
         'last_name',
         'title',
+        'department',
         'max_daily_hours',
         'weekly_workload_hours',
         'active',
@@ -53,6 +55,24 @@ class Teacher extends Model
         return $this->hasMany(TeacherAssignment::class);
     }
 
+    public function departmentRecord(): BelongsTo
+    {
+        return $this->belongsTo(Department::class, 'department_id');
+    }
+
+    public function assignDepartment(?string $departmentName): void
+    {
+        $departmentName = preg_replace('/\s+/u', ' ', trim((string) $departmentName)) ?? trim((string) $departmentName);
+        $department = $departmentName === ''
+            ? null
+            : Department::query()->firstOrCreate(['name' => $departmentName]);
+
+        $this->forceFill([
+            'department' => $department?->name,
+            'department_id' => $department?->id,
+        ])->save();
+    }
+
     public function dayPreferences(): HasMany
     {
         return $this->hasMany(TeacherDayPreference::class)->orderBy('cycle_week')->orderBy('weekday_no');
@@ -61,5 +81,10 @@ class Teacher extends Model
     public function absences(): HasMany
     {
         return $this->hasMany(TeacherAbsence::class);
+    }
+
+    public function timetableEntries(): HasMany
+    {
+        return $this->hasMany(TimetableEntry::class);
     }
 }
