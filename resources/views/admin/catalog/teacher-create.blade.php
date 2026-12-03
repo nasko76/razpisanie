@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Нов преподавател · ФИИ</title>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
     <style>
-        :root { --ink:#17231d; --muted:#6b7771; --line:#e3e9e5; --paper:#fff; --canvas:#f3f6f3; --green:#176b4a; }
+        :root { --ink:var(--ui-text); --muted:var(--ui-muted); --line:var(--ui-line); --paper:var(--ui-panel); --canvas:var(--ui-canvas); --green:var(--ui-primary-active); }
         * { box-sizing:border-box; }
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; text-decoration:none; }
@@ -50,8 +51,8 @@
             <label>Фамилия<input name="last_name" value="{{ old('last_name') }}" required maxlength="100"></label>
             <label class="span">Академична длъжност<input name="title" value="{{ old('title') }}" maxlength="100" placeholder="доц. д-р"></label>
             <label class="span">Катедра<input name="department" value="{{ old('department') }}" maxlength="255"></label>
-            <label>Максимум часове на ден<input name="max_daily_hours" type="number" min="1" max="10" value="{{ old('max_daily_hours', 8) }}" required></label>
-            <label>Натовареност на седмица<input name="weekly_workload_hours" type="number" min="0" max="80" value="{{ old('weekly_workload_hours', 0) }}" required></label>
+            <label>Максимум часове на ден<input name="max_daily_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="10" value="{{ old('max_daily_hours', 8) }}" required></label>
+            <label>Натовареност на седмица<input name="weekly_workload_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="80" value="{{ old('weekly_workload_hours', 0) }}" required></label>
             <button class="button primary span" type="submit">Създай досие</button>
         </form>
     </section>

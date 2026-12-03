@@ -9,7 +9,31 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class StudentFlow extends Model
 {
-    protected $fillable = ['name', 'subject_id'];
+    protected $fillable = ['name', 'subject_id', 'coverage_types'];
+
+    protected function casts(): array
+    {
+        return [
+            'coverage_types' => 'array',
+        ];
+    }
+
+    /**
+     * Legacy flows without an explicit coverage stay lecture-only.
+     *
+     * @return array<int, string>
+     */
+    public function coverageTypes(): array
+    {
+        $types = $this->coverage_types ?? ['lecture'];
+
+        return array_values(array_intersect(['lecture', 'exercise'], $types));
+    }
+
+    public function supportsCoverageType(?string $coverageType): bool
+    {
+        return $coverageType !== null && in_array($coverageType, $this->coverageTypes(), true);
+    }
 
     public function subject(): BelongsTo
     {

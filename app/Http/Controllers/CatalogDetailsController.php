@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AcademicTerm;
 use App\Models\CurriculumSubject;
 use App\Models\CurriculumVersion;
 use App\Models\StudentFlow;
@@ -9,6 +10,8 @@ use App\Models\Subject;
 use App\Models\Teacher;
 use App\Models\TeacherAssignment;
 use App\Models\TimetableEntry;
+use App\Services\ScheduleWorkloadCalculator;
+use App\Services\TeacherAssignmentResolver;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
 
@@ -49,8 +52,11 @@ class CatalogDetailsController extends Controller
         ));
     }
 
-    public function teacher(Teacher $teacher): View
-    {
+    public function teacher(
+        Teacher $teacher,
+        ScheduleWorkloadCalculator $workloadCalculator,
+        TeacherAssignmentResolver $teacherAssignmentResolver,
+    ): View {
         $user = auth()->user();
         $isDepartmentHead = $user?->hasRole('department_head') && ! $user->hasRole('admin');
         if ($isDepartmentHead) {
@@ -82,10 +88,21 @@ class CatalogDetailsController extends Controller
             ->orderBy('semester_no')
             ->get();
         $studentFlows = StudentFlow::query()->with(['groups.specialty', 'subject'])->whereNotNull('subject_id')->orderBy('name')->get();
+        $assignmentSubjectIds = $assignments->pluck('subject_id')->unique()->values();
         $teacherScheduleLoads = TimetableEntry::query()
-            ->where('teacher_id', $teacher->id)
+            ->where(function ($query) use ($teacher, $assignmentSubjectIds): void {
+                $query->where('teacher_id', $teacher->id);
+                if ($assignmentSubjectIds->isNotEmpty()) {
+                    $query->orWhereIn('subject_id', $assignmentSubjectIds);
+                }
+            })
+            ->where(function ($query): void {
+                $query->whereNull('coverage_type')
+                    ->orWhere('coverage_type', '!=', 'self_study');
+            })
             ->with([
                 'subject',
+                'room',
                 'group.specialty',
                 'group.curriculumVersion.subjects',
                 'studentFlow.groups.specialty',
@@ -97,6 +114,15 @@ class CatalogDetailsController extends Controller
             ->orderBy('weekday_no')
             ->orderBy('start_time')
             ->get();
+        $teacherAssignmentResolver->resolveEntries($teacherScheduleLoads);
+        $teacherScheduleLoads = $workloadCalculator->uniqueEntries(
+            $teacherScheduleLoads
+                ->filter(fn (TimetableEntry $entry): bool => (int) $entry->teacher_id === (int) $teacher->id),
+        );
+        $academicTerms = AcademicTerm::query()
+            ->whereIn('academic_year', $teacherScheduleLoads->pluck('academic_year')->unique())
+            ->get()
+            ->keyBy(fn (AcademicTerm $term): string => $term->academic_year.'|'.$term->semester_type);
 
         return view('admin.catalog.teacher', compact(
             'teacher',
@@ -107,6 +133,8 @@ class CatalogDetailsController extends Controller
             'studentFlows',
             'teacherScheduleLoads',
             'isDepartmentHead',
+            'academicTerms',
+            'workloadCalculator',
         ));
     }
 
@@ -124,7 +152,7 @@ class CatalogDetailsController extends Controller
     {
         $studentFlow->delete();
 
-        return redirect()->route('catalog.index', ['tab' => 'organization'])
+        return redirect()->route('catalog.index', ['tab' => 'flows'])
             ->with('status', 'Потокът е изтрит; общите занятия са оставени към групата, в която са създадени.');
     }
 }

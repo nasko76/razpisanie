@@ -16,8 +16,11 @@ class TimetableEntry extends Model
         'custom_subject_name',
         'note',
         'coverage_type',
+        'coverage_allocation_id',
+        'coverage_allocation_base_self_study_hours',
         'academic_year',
         'semester_type',
+        'occurs_on',
         'cycle_week',
         'weekday_no',
         'day_part',
@@ -36,6 +39,7 @@ class TimetableEntry extends Model
             'is_in_pool' => 'boolean',
             'locked' => 'boolean',
             'auditorium_hours' => 'decimal:2',
+            'occurs_on' => 'date',
         ];
     }
 

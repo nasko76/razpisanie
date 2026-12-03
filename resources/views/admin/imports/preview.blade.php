@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Преглед на импорт · ФИИ</title>
+    @vite(['resources/css/app.css'])
     <style>
-        :root { --ink:#17231d; --muted:#6b7771; --line:#e3e9e5; --paper:#fff; --canvas:#f3f6f3; --green:#176b4a; --soft:#e8f4ed; --red:#8d401c; --amber:#825b10; }
+        :root { --ink:var(--ui-text); --muted:var(--ui-muted); --line:var(--ui-line); --paper:var(--ui-panel); --canvas:var(--ui-canvas); --green:var(--ui-primary-active); --soft:#EAF2ED; --red:#8d401c; --amber:#825b10; }
         * { box-sizing:border-box; }
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; }
@@ -112,8 +113,12 @@
                             <label>Преподавател
                                 <select name="teachers[{{ $index }}]">
                                     <option value="skip">Пропусни реда</option>
-                                    @foreach($row['teacher_candidates'] as $candidate)
-                                        <option value="{{ $candidate['id'] }}" @selected($row['teacher_status'] === 'matched' && count($row['teacher_candidates']) === 1)>{{ $candidate['name'] }} (съществуващ)</option>
+                                    @foreach(collect($row['teacher_candidates'])->groupBy(fn (array $candidate) => filled($candidate['department'] ?? null) ? $candidate['department'] : 'Катедра не е зададена') as $departmentName => $departmentCandidates)
+                                        <optgroup label="{{ $departmentName }}">
+                                            @foreach($departmentCandidates as $candidate)
+                                                <option value="{{ $candidate['id'] }}" @selected($row['teacher_status'] === 'matched' && count($row['teacher_candidates']) === 1)>{{ $candidate['name'] }} (съществуващ)</option>
+                                            @endforeach
+                                        </optgroup>
                                     @endforeach
                                     @if($row['valid'] && $row['teacher_candidates'] === [])
                                         <option value="create" selected>Създай „{{ $row['teacher_name'] }}“ след потвърждение (натовареността остава 0)</option>

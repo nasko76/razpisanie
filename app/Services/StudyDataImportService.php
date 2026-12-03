@@ -414,7 +414,9 @@ class StudyDataImportService
     ): array {
         $contexts = $this->planAzTableContexts($html);
         $subjects = Subject::query()->get(['id', 'code', 'name']);
-        $teachers = Teacher::query()->get(['id', 'first_name', 'last_name', 'title']);
+        $teachers = Teacher::orderForSelection(
+            Teacher::query()->get(['id', 'first_name', 'last_name', 'title', 'department']),
+        );
         $result = [];
         $foundPlanAzTable = false;
 
@@ -1246,7 +1248,7 @@ class StudyDataImportService
     /**
      * @param  Collection<int, Teacher>  $teachers
      * @param  array{first_name: string, last_name: string, title: ?string}  $person
-     * @return array<int, array{id: int, name: string}>
+     * @return array<int, array{id: int, name: string, department: ?string}>
      */
     private function findTeacherCandidates(Collection $teachers, string $sourceName, array $person): array
     {
@@ -1260,6 +1262,7 @@ class StudyDataImportService
         return $matches->map(fn (Teacher $teacher): array => [
             'id' => $teacher->id,
             'name' => trim(($teacher->title ? $teacher->title.' ' : '').$teacher->first_name.' '.$teacher->last_name),
+            'department' => $teacher->department,
         ])->values()->all();
     }
 
@@ -1350,7 +1353,7 @@ class StudyDataImportService
     }
 
     /**
-     * @param  array<int, array{id: int, name: string}>  $candidates
+     * @param  array<int, array{id: int, name: string, department: ?string}>  $candidates
      * @param  array<string, mixed>  $row
      * @param  array<string, int>  $createdTeachers
      */
@@ -1379,7 +1382,9 @@ class StudyDataImportService
         }
 
         $existing = $this->findTeacherCandidates(
-            Teacher::query()->get(['id', 'first_name', 'last_name', 'title']),
+            Teacher::orderForSelection(
+                Teacher::query()->get(['id', 'first_name', 'last_name', 'title', 'department']),
+            ),
             $row['teacher_name'],
             $person,
         );

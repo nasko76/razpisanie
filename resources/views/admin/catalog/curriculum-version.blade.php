@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ $curriculumVersion->name }} · Учебен план</title>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
     <style>
-        :root { --ink:#17231d; --muted:#6b7771; --line:#e3e9e5; --paper:#fff; --canvas:#f3f6f3; --green:#176b4a; }
+        :root { --ink:var(--ui-text); --muted:var(--ui-muted); --line:var(--ui-line); --paper:var(--ui-panel); --canvas:var(--ui-canvas); --green:var(--ui-primary-active); }
         * { box-sizing:border-box; }
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; text-decoration:none; }
@@ -97,7 +98,7 @@
             <form class="forms" method="POST" action="{{ route('catalog.curriculum-versions.details.update', $curriculumVersion) }}">
                 @csrf @method('PATCH')
                 <label>Наименование<input name="name" value="{{ $curriculumVersion->name }}" required maxlength="255"></label>
-                <label>Година<input name="version_year" type="number" min="2000" max="2200" value="{{ $curriculumVersion->version_year }}" required></label>
+                <label>Година<input name="version_year" type="text" inputmode="numeric" pattern="[0-9]*" min="2000" max="2200" value="{{ $curriculumVersion->version_year }}" required></label>
                 <label>В сила от<input name="active_from" type="date" value="{{ substr((string) $curriculumVersion->active_from, 0, 10) }}"></label>
                 <label>В сила до<input name="active_to" type="date" value="{{ substr((string) $curriculumVersion->active_to, 0, 10) }}"></label>
                 <button class="button span" type="submit">Запази данните на плана</button>
@@ -107,8 +108,8 @@
         <form class="forms" method="POST" action="{{ route('catalog.curriculum-subjects.store', $curriculumVersion) }}">
             @csrf
             <label class="span">Добави дисциплина<select name="subject_id" required><option value="">Изберете дисциплина</option>@foreach($subjects as $subject)<option value="{{ $subject->id }}">{{ $subject->code }} · {{ $subject->name }}</option>@endforeach</select></label>
-            <label>Курс<input name="course_year" type="number" min="1" max="6" value="1" required></label>
-            <label>Семестър<input name="semester_no" type="number" min="1" max="12" value="1" required></label>
+            <label>Курс<input name="course_year" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="6" value="1" required></label>
+            <label>Семестър<input name="semester_no" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="12" value="1" required></label>
             <button class="button span" type="submit">Добави към плана</button>
         </form>
         <div class="subject-filter">
@@ -188,13 +189,13 @@
                                 <div class="row-actions">
                                     <form method="POST" action="{{ route('catalog.curriculum-subjects.update', $curriculumSubject) }}">
                                         @csrf @method('PATCH')
-                                        <label>Курс<input name="course_year" type="number" min="1" max="6" value="{{ $curriculumSubject->course_year }}" required></label>
-                                        <label>Семестър<input name="semester_no" type="number" min="1" max="12" value="{{ $curriculumSubject->semester_no }}" required></label>
+                                        <label>Курс<input name="course_year" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="6" value="{{ $curriculumSubject->course_year }}" required></label>
+                                        <label>Семестър<input name="semester_no" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="12" value="{{ $curriculumSubject->semester_no }}" required></label>
                                         <label>Категория<select name="subject_category" required>@foreach(['mandatory' => 'Задължителна', 'elective' => 'Избираема', 'optional' => 'Факултативна'] as $value => $label)<option value="{{ $value }}" @selected($curriculumSubject->subject_category === $value)>{{ $label }}</option>@endforeach</select></label>
-                                        <label>АЗ<input name="auditorium_hours" type="number" min="0" max="1000" value="{{ $hourValues['auditorium_hours'] }}" required></label>
-                                        <label>Лекции<input name="lecture_hours" type="number" min="0" max="1000" value="{{ $hourValues['lecture_hours'] }}" required></label>
-                                        <label>Упражнения<input name="exercise_hours" type="number" min="0" max="1000" value="{{ $hourValues['exercise_hours'] }}" required></label>
-                                        <label>Добавена самоподготовка<input name="self_study_hours" type="number" min="0" max="1000" value="{{ $hourValues['self_study_hours'] }}" required></label>
+                                        <label>АЗ<input name="auditorium_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['auditorium_hours'] }}" required></label>
+                                        <label>Лекции<input name="lecture_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['lecture_hours'] }}" required></label>
+                                        <label>Упражнения<input name="exercise_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['exercise_hours'] }}" required></label>
+                                        <label>Добавена самоподготовка<input name="self_study_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['self_study_hours'] }}" required></label>
                                         <label>Форма на контрол<select name="control_type"><option value="" @selected(!$hourValues['control_type'])>Не е зададена</option><option value="И" @selected($hourValues['control_type'] === 'И')>Изпит (И)</option><option value="ТО" @selected($hourValues['control_type'] === 'ТО')>Текуща оценка (ТО)</option><option value="П" @selected($hourValues['control_type'] === 'П')>Продължаваща дисциплина (П)</option></select></label>
                                         <button class="button" type="submit">Запази</button>
                                     </form>

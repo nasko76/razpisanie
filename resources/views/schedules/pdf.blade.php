@@ -24,27 +24,32 @@
             <tr>
                 <th>Ден</th>
                 <th>Седмица</th>
+                <th>Дата</th>
                 <th>Предмет</th>
                 <th>Преподавател</th>
                 <th>Зала</th>
-                <th>Час</th>
+                <th>Час · учебни часове</th>
+                <th>Часове за семестъра</th>
             </tr>
         </thead>
         <tbody>
             @foreach($entries as $entry)
+                @php($teacherNamesKey = ($entry->student_flow_id !== null ? 'flow:'.$entry->student_flow_id : 'group:'.$entry->group_id).':'.$entry->subject_id)
                 <tr>
                     <td>{{ $weekdays[$entry->weekday_no] ?? $entry->weekday_no }}</td>
-                    <td>{{ $entry->cycle_week }}</td>
+                    <td>{{ $entry->occurs_on ? 'Еднократно' : $entry->cycle_week }}</td>
+                    <td>{{ $entry->occurs_on?->format('d.m.Y') ?? '—' }}</td>
                     <td>{{ $entry->subject?->name ?? $entry->custom_subject_name }} @if($entry->note)<br><small>{{ $entry->note }}</small>@endif</td>
                     <td>
-                        {{ implode(', ', $teacherNamesBySubject[$entry->subject_id] ?? ($entry->teacher ? [($entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '')).trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name)] : [])) }}
+                        {{ $entry->coverage_type === 'self_study' ? 'Самоподготовка' : implode(', ', $teacherNamesBySubject[$teacherNamesKey] ?? ($entry->teacher ? [($entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '')).trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name)] : [])) }}
                     </td>
                     <td>
                         @if($entry->room)
                             {{ $entry->room->name }}
                         @endif
                     </td>
-                    <td>{{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }}</td>
+                    <td>{{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }} · {{ $entry->duration_hours }}</td>
+                    <td>{{ $workloadCalculator->entrySemesterHours($entry, $academicTerm) }}</td>
                 </tr>
             @endforeach
         </tbody>

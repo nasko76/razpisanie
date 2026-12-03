@@ -17,6 +17,7 @@ use App\Models\TeacherAssignment;
 use App\Models\TimetableEntry;
 use App\Models\User;
 use App\Services\ScheduleService;
+use App\Services\ScheduleWorkloadCalculator;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -34,11 +35,12 @@ class CatalogController extends Controller
         $isDepartmentHead = $user?->hasRole('department_head') && ! $user->hasRole('admin');
         abort_unless(! $isDepartmentHead || filled($user->department), 403);
         $activeTab = $request->string('tab')->toString();
+        $activeTab = $activeTab === 'organization' ? 'groups' : $activeTab;
         $activeTab = $isDepartmentHead
             ? 'teachers'
-            : (in_array($activeTab, ['plans', 'subjects', 'teachers', 'organization'], true)
+            : (in_array($activeTab, ['terms', 'specialties', 'plans', 'subjects', 'teachers', 'groups', 'flows', 'rooms'], true)
             ? $activeTab
-            : 'plans');
+            : 'terms');
         $subjectSort = in_array($request->query('subject_sort'), ['name', 'auditorium_hours', 'code'], true)
             ? $request->query('subject_sort')
             : 'name';
@@ -96,7 +98,7 @@ class CatalogController extends Controller
             'curriculumVersions' => CurriculumVersion::query()->with('specialty')->withCount('subjects')->orderByDesc('version_year')->get(),
             'groups' => StudentGroup::query()
                 ->hideUnnumberedIfSubgroupsExist()
-                ->with(['specialty', 'curriculumVersion.subjects'])
+                ->with(['specialty', 'curriculumVersion.subjects', 'teacherAssignments.teacher'])
                 ->orderBy(Specialty::query()->select('name')->whereColumn('specialties.id', 'student_groups.specialty_id'))
                 ->orderBy('course_year')
                 ->orderBy('group_name')
@@ -154,8 +156,19 @@ class CatalogController extends Controller
             ['status' => AcademicTerm::PLANNING],
         );
 
-        return redirect()->route('catalog.index', ['tab' => 'plans'])
+        return redirect()->route('catalog.index', ['tab' => 'terms'])
             ->with('status', 'Създаден е семестърът за планиране: '.($semesterType === 'winter' ? 'Зима ' : 'Лято ').$academicYear.'.');
+    }
+
+    public function updateAcademicTermCalendar(Request $request, AcademicTerm $academicTerm): RedirectResponse
+    {
+        $data = $request->validate([
+            'teaching_weeks' => ['required', 'integer', 'between:1,52'],
+        ]);
+        $academicTerm->update($data);
+
+        return redirect()->route('catalog.index', ['tab' => 'terms'])
+            ->with('status', 'Календарът на семестъра е запазен: '.$academicTerm->label().' · '.$academicTerm->teaching_weeks.' учебни седмици.');
     }
 
     public function makeAcademicTermCurrent(AcademicTerm $academicTerm): RedirectResponse
@@ -173,7 +186,7 @@ class CatalogController extends Controller
             $academicTerm->update(['status' => AcademicTerm::CURRENT]);
         });
 
-        return redirect()->route('catalog.index', ['tab' => 'plans'])
+        return redirect()->route('catalog.index', ['tab' => 'terms'])
             ->with('status', 'Текущият семестър е зададен: '.$academicTerm->label().'.');
     }
 
@@ -196,7 +209,7 @@ class CatalogController extends Controller
             ->where('academic_year', $data['academic_year'])
             ->update(['status' => AcademicTerm::ARCHIVED]);
 
-        return redirect()->route('catalog.index', ['tab' => 'plans'])
+        return redirect()->route('catalog.index', ['tab' => 'terms'])
             ->with('status', $archived > 0
                 ? 'Учебната година '.$data['academic_year'].' е архивирана.'
                 : 'За учебната година '.$data['academic_year'].' няма семестри за архивиране.');
@@ -242,7 +255,7 @@ class CatalogController extends Controller
             return $total;
         });
 
-        return redirect()->route('catalog.index', ['tab' => 'plans'])
+        return redirect()->route('catalog.index', ['tab' => 'terms'])
             ->with('status', 'Обновени са графиците на '.$groupIds->count().' групи. Съвпадащите занятия са запазили местата си, променените са сверени с текущите планове и възлагания, а новите занятия са оставени в пула. Копирани са '.$copied.' занятия.');
     }
 
@@ -273,7 +286,7 @@ class CatalogController extends Controller
         return $this->saved('Достъпът на ръководителя на катедра е обновен.', 'teachers');
     }
 
-    public function coverageReport(Request $request): View
+    public function coverageReport(Request $request, ScheduleWorkloadCalculator $workloadCalculator): View
     {
         $filters = $request->validate([
             'curriculum_version_id' => ['nullable', 'integer', 'exists:curriculum_versions,id'],
@@ -283,6 +296,10 @@ class CatalogController extends Controller
         ]);
         $academicYear = $filters['academic_year'] ?? now()->year.'/'.(now()->year + 1);
         $semesterType = $filters['semester_type'] ?? 'winter';
+        $academicTerm = AcademicTerm::query()
+            ->where('academic_year', $academicYear)
+            ->where('semester_type', $semesterType)
+            ->first();
         $curriculumVersionId = isset($filters['curriculum_version_id']) ? (int) $filters['curriculum_version_id'] : null;
         $studentGroupId = isset($filters['student_group_id']) ? (int) $filters['student_group_id'] : null;
 
@@ -300,7 +317,7 @@ class CatalogController extends Controller
                     ->orWhereHas('studentFlow.groups', fn ($group) => $group->whereKey($studentGroupId));
             }))
             ->get()
-            ->map(function (TeacherAssignment $assignment) use ($academicYear, $semesterType, $curriculumVersionId, $studentGroupId): array {
+            ->map(function (TeacherAssignment $assignment) use ($academicYear, $semesterType, $curriculumVersionId, $studentGroupId, $academicTerm, $workloadCalculator): array {
                 $coverageAliases = in_array($assignment->coverage_type, ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция'], true)
                     ? ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция']
                     : ['exercise', 'Упражнения', 'упражнения', 'Упражнение', 'упражнение'];
@@ -325,9 +342,11 @@ class CatalogController extends Controller
                         $scope->whereHas('group', fn ($group) => $group->where('curriculum_version_id', $curriculumVersionId))
                             ->orWhereHas('studentFlow.groups', fn ($group) => $group->where('curriculum_version_id', $curriculumVersionId));
                     }))
-                    ->get(['duration_hours']);
+                    ->get();
                 $plannedHours = (int) ($assignment->planned_hours ?? 0);
-                $scheduledHours = (int) ($entries->sum('duration_hours') * 5);
+                $scheduledHours = $entries->sum(
+                    fn (TimetableEntry $entry): float => $workloadCalculator->entrySemesterHours($entry, $academicTerm),
+                );
 
                 return [
                     'assignment' => $assignment,
@@ -341,6 +360,7 @@ class CatalogController extends Controller
 
         return view('admin.coverage-report', [
             'rows' => $rows,
+            'academicTerm' => $academicTerm,
             'curriculumVersions' => CurriculumVersion::query()->with('specialty')->orderByDesc('version_year')->get(),
             'groups' => StudentGroup::query()
                 ->hideUnnumberedIfSubgroupsExist()
@@ -366,7 +386,7 @@ class CatalogController extends Controller
 
         Specialty::query()->create($data);
 
-        return $this->saved('Специалността е добавена.');
+        return $this->saved('Специалността е добавена.', 'specialties');
     }
 
     public function updateSpecialty(Request $request, Specialty $specialty): RedirectResponse
@@ -379,7 +399,7 @@ class CatalogController extends Controller
 
         $specialty->update($data);
 
-        return $this->saved('Специалността е обновена.');
+        return $this->saved('Специалността е обновена.', 'specialties');
     }
 
     public function destroySpecialty(Specialty $specialty): RedirectResponse
@@ -387,7 +407,7 @@ class CatalogController extends Controller
         $specialty->delete();
         $this->deleteInvalidStudentFlows();
 
-        return $this->saved('Специалността и свързаните с нея планове и групи са изтрити.', 'plans');
+        return $this->saved('Специалността и свързаните с нея планове и групи са изтрити.', 'specialties');
     }
 
     public function storeCurriculumVersion(Request $request): RedirectResponse
@@ -417,7 +437,7 @@ class CatalogController extends Controller
             ]);
         });
 
-        return $this->saved('Създадена е нова версия на учебния план.');
+        return $this->saved('Създадена е нова версия на учебния план.', 'plans');
     }
 
     public function updateCurriculumVersion(Request $request, CurriculumVersion $curriculumVersion): RedirectResponse
@@ -437,7 +457,7 @@ class CatalogController extends Controller
             $curriculumVersion->update(['is_active' => (bool) $data['is_active']]);
         });
 
-        return $this->saved($data['is_active'] ? 'Версията е активирана.' : 'Версията е архивирана.');
+        return $this->saved($data['is_active'] ? 'Версията е активирана.' : 'Версията е архивирана.', 'plans');
     }
 
     public function updateCurriculumVersionDetails(Request $request, CurriculumVersion $curriculumVersion): RedirectResponse
@@ -598,7 +618,7 @@ class CatalogController extends Controller
             isset($data['curriculum_version_id'])
                 ? 'Групата е добавена и свързана с избраната версия на плана.'
                 : 'Групата е добавена без учебен план за ръчно разписание.',
-            'organization',
+            'groups',
         );
     }
 
@@ -626,7 +646,7 @@ class CatalogController extends Controller
             $group->update($data);
         });
 
-        return $this->saved('Данните за групата са обновени.', 'organization');
+        return $this->saved('Данните за групата са обновени.', 'groups');
     }
 
     public function destroyGroup(StudentGroup $group): RedirectResponse
@@ -634,7 +654,7 @@ class CatalogController extends Controller
         $group->delete();
         $this->deleteInvalidStudentFlows();
 
-        return $this->saved('Курсът и групата са изтрити заедно със свързаните занятия.', 'organization');
+        return $this->saved('Курсът и групата са изтрити заедно със свързаните занятия.', 'groups');
     }
 
     public function destroyGroups(Request $request): RedirectResponse
@@ -649,7 +669,7 @@ class CatalogController extends Controller
             $this->deleteInvalidStudentFlows();
         });
 
-        return $this->saved('Избраните курсове и групи са изтрити заедно със свързаните занятия.', 'organization');
+        return $this->saved('Избраните курсове и групи са изтрити заедно със свързаните занятия.', 'groups');
     }
 
     public function storeSubject(Request $request): RedirectResponse
@@ -714,6 +734,7 @@ class CatalogController extends Controller
             'last_name' => ['required', 'string', 'max:100'],
             'title' => ['nullable', 'string', 'max:100'],
             'department' => ['nullable', 'string', 'max:255'],
+            'color' => ['sometimes', 'required', 'regex:/^#[A-Fa-f0-9]{6}$/'],
             'max_daily_hours' => ['required', 'integer', 'between:1,10'],
             'weekly_workload_hours' => ['required', 'integer', 'between:0,80'],
             'active' => ['required', 'boolean'],
@@ -749,19 +770,85 @@ class CatalogController extends Controller
             'coverage_type' => ['required', Rule::in(['lecture', 'exercise'])],
             'student_flow_id' => ['nullable', 'integer', 'exists:student_flows,id'],
         ]);
-        if ($data['coverage_type'] !== 'lecture') {
-            $data['student_flow_id'] = null;
-        }
         if (isset($data['student_flow_id'])) {
             $this->assertFlowMatchesCurriculum(
                 StudentFlow::query()->findOrFail($data['student_flow_id']),
                 (int) $data['subject_id'],
                 (int) $data['curriculum_version_id'],
                 (int) $data['course_year'],
+                $data['coverage_type'],
             );
         }
 
-        TeacherAssignment::query()->firstOrCreate($data);
+        $semester = $data['semester'] ?? null;
+        $flowId = $data['student_flow_id'] ?? null;
+        $coverageAliases = $data['coverage_type'] === 'lecture'
+            ? ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция']
+            : ['exercise', 'Упражнения', 'упражнения', 'Упражнение', 'упражнение'];
+
+        DB::transaction(function () use ($data, $semester, $flowId, $coverageAliases): void {
+            $assignmentScope = TeacherAssignment::query()
+                ->where('subject_id', $data['subject_id'])
+                ->where('curriculum_version_id', $data['curriculum_version_id'])
+                ->where('course_year', $data['course_year'])
+                ->whereIn('coverage_type', $coverageAliases)
+                ->where('semester', $semester)
+                ->where('student_flow_id', $flowId);
+
+            $matchingAssignment = (clone $assignmentScope)
+                ->whereNull('student_group_id')
+                ->whereNull('academic_year')
+                ->orderByDesc('id')
+                ->first();
+
+            if ($matchingAssignment !== null) {
+                $matchingAssignment->update([
+                    'teacher_id' => $data['teacher_id'],
+                    'coverage_type' => $data['coverage_type'],
+                ]);
+                (clone $assignmentScope)
+                    ->whereNull('student_group_id')
+                    ->whereNull('academic_year')
+                    ->whereNull('employment_category')
+                    ->whereNull('source_data')
+                    ->where('id', '!=', $matchingAssignment->id)
+                    ->delete();
+            } else {
+                TeacherAssignment::query()->create([
+                    ...$data,
+                    'semester' => $semester,
+                    'student_flow_id' => $flowId,
+                    'student_group_id' => null,
+                    'academic_year' => null,
+                ]);
+            }
+
+            $groupIds = StudentGroup::query()
+                ->where('curriculum_version_id', $data['curriculum_version_id'])
+                ->where('course_year', $data['course_year'])
+                ->pluck('id');
+
+            $groupOverrides = TeacherAssignment::query()
+                ->where('subject_id', $data['subject_id'])
+                ->where('curriculum_version_id', $data['curriculum_version_id'])
+                ->where('course_year', $data['course_year'])
+                ->whereIn('coverage_type', $coverageAliases)
+                ->where('semester', $semester)
+                ->where('student_flow_id', $flowId);
+            $overriddenGroupIds = (clone $groupOverrides)
+                ->whereIn('student_group_id', $groupIds)
+                ->pluck('student_group_id')
+                ->unique();
+            $groupsUsingPlanDefault = $groupIds->diff($overriddenGroupIds)->values();
+
+            $entries = TimetableEntry::query()
+                ->whereIn('group_id', $groupsUsingPlanDefault)
+                ->where('subject_id', $data['subject_id'])
+                ->whereIn('coverage_type', $coverageAliases)
+                ->when($semester !== null, fn ($query) => $query->where('semester_type', $semester))
+                ->where('student_flow_id', $flowId);
+            $entries->update(['teacher_id' => $data['teacher_id']]);
+        });
 
         return redirect()
             ->route('catalog.teachers.show', $data['teacher_id'])
@@ -770,36 +857,47 @@ class CatalogController extends Controller
 
     public function storeStudentFlow(Request $request): RedirectResponse
     {
+        $this->mergeFlowCoverageSelection($request);
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255', 'unique:student_flows,name'],
             'subject_id' => ['required', 'integer', 'exists:subjects,id'],
+            'coverage_mode' => ['sometimes', Rule::in(['lecture', 'exercise', 'both'])],
+            'coverage_types' => ['sometimes', 'array', 'min:1'],
+            'coverage_types.*' => ['required', 'distinct', Rule::in(['lecture', 'exercise'])],
             'student_group_ids' => ['required', 'array', 'min:2'],
             'student_group_ids.*' => ['required', 'integer', 'distinct', 'exists:student_groups,id'],
         ]);
+        $data['coverage_types'] = $data['coverage_types'] ?? ['lecture'];
         $this->assertFlowGroupsOfferSubject($data['student_group_ids'], (int) $data['subject_id']);
 
         $flow = DB::transaction(function () use ($data): StudentFlow {
             $flow = StudentFlow::query()->create([
                 'name' => $data['name'],
                 'subject_id' => $data['subject_id'],
+                'coverage_types' => $data['coverage_types'],
             ]);
             $flow->groups()->sync($data['student_group_ids']);
 
             return $flow;
         });
 
-        return redirect()->route('catalog.index', ['tab' => 'organization'])
+        return redirect()->route('catalog.index', ['tab' => 'flows'])
             ->with('status', 'Учебният поток е създаден.');
     }
 
     public function updateStudentFlow(Request $request, StudentFlow $studentFlow): RedirectResponse
     {
+        $this->mergeFlowCoverageSelection($request);
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255', Rule::unique('student_flows', 'name')->ignore($studentFlow->id)],
             'subject_id' => ['required', 'integer', 'exists:subjects,id'],
+            'coverage_mode' => ['sometimes', Rule::in(['lecture', 'exercise', 'both'])],
+            'coverage_types' => ['sometimes', 'array', 'min:1'],
+            'coverage_types.*' => ['required', 'distinct', Rule::in(['lecture', 'exercise'])],
             'student_group_ids' => ['required', 'array', 'min:2'],
             'student_group_ids.*' => ['required', 'integer', 'distinct', 'exists:student_groups,id'],
         ]);
+        $data['coverage_types'] = $data['coverage_types'] ?? ['lecture'];
         $subjectId = (int) $data['subject_id'];
         $this->assertFlowGroupsOfferSubject($data['student_group_ids'], $subjectId);
         if (
@@ -815,12 +913,29 @@ class CatalogController extends Controller
             $studentFlow->update([
                 'name' => $data['name'],
                 'subject_id' => $subjectId,
+                'coverage_types' => $data['coverage_types'],
             ]);
             $studentFlow->groups()->sync($data['student_group_ids']);
         });
 
-        return redirect()->route('catalog.index', ['tab' => 'organization'])
+        return redirect()->route('catalog.index', ['tab' => 'flows'])
             ->with('status', 'Учебният поток е обновен.');
+    }
+
+    private function mergeFlowCoverageSelection(Request $request): void
+    {
+        if (! $request->exists('coverage_mode')) {
+            return;
+        }
+
+        $request->merge([
+            'coverage_types' => match ($request->input('coverage_mode')) {
+                'lecture' => ['lecture'],
+                'exercise' => ['exercise'],
+                'both' => ['lecture', 'exercise'],
+                default => [],
+            },
+        ]);
     }
 
     private function assertFlowMatchesCurriculum(
@@ -828,16 +943,18 @@ class CatalogController extends Controller
         int $subjectId,
         int $curriculumVersionId,
         int $courseYear,
+        string $coverageType = 'lecture',
     ): void {
         if (
             (int) $flow->subject_id !== $subjectId
+            || ! $flow->supportsCoverageType($coverageType)
             || ! $flow->groups()
                 ->where('student_groups.curriculum_version_id', $curriculumVersionId)
                 ->where('student_groups.course_year', $courseYear)
                 ->exists()
         ) {
             throw ValidationException::withMessages([
-                'student_flow_id' => 'Потокът трябва да е за същата дисциплина и да включва избрания курс.',
+                'student_flow_id' => 'Потокът трябва да е за същата дисциплина, да покрива избрания вид занятие и да включва избрания курс.',
             ]);
         }
     }
@@ -984,7 +1101,7 @@ class CatalogController extends Controller
         $data['is_active'] = true;
         Room::query()->create($data);
 
-        return $this->saved('Залата е добавена.', 'organization');
+        return $this->saved('Залата е добавена.', 'rooms');
     }
 
     public function updateRoom(Request $request, Room $room): RedirectResponse
@@ -1002,14 +1119,14 @@ class CatalogController extends Controller
         $data['unavailable_periods'] = $this->parsePeriods($data['unavailable_periods'] ?? null);
         $room->update($data);
 
-        return $this->saved('Данните за залата са обновени.', 'organization');
+        return $this->saved('Данните за залата са обновени.', 'rooms');
     }
 
     public function destroyRoom(Room $room): RedirectResponse
     {
         $room->delete();
 
-        return $this->saved('Залата е изтрита. Занятията, които я използваха, остават без зададена зала.', 'organization');
+        return $this->saved('Залата е изтрита. Занятията, които я използваха, остават без зададена зала.', 'rooms');
     }
 
     private function saved(string $message, string $tab = 'plans'): RedirectResponse

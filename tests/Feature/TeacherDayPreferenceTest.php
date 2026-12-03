@@ -13,7 +13,7 @@ use App\Models\TimetableEntry;
 use App\Models\User;
 use Spatie\Permission\Models\Role;
 
-it('defaults weekdays to neutral and weekends to unavailable', function () {
+it('defaults all seven days to available with no preference', function () {
     $teacher = Teacher::query()->create([
         'first_name' => 'Иван',
         'last_name' => 'Иванов',
@@ -26,8 +26,8 @@ it('defaults weekdays to neutral and weekends to unavailable', function () {
     foreach ([1, 2, 3] as $cycleWeek) {
         expect($teacher->dayPreferences()->where('cycle_week', $cycleWeek)->where('weekday_no', 1)->value('preference'))->toBe('neutral')
             ->and($teacher->dayPreferences()->where('cycle_week', $cycleWeek)->where('weekday_no', 5)->value('preference'))->toBe('neutral')
-            ->and($teacher->dayPreferences()->where('cycle_week', $cycleWeek)->where('weekday_no', 6)->value('preference'))->toBe('unavailable')
-            ->and($teacher->dayPreferences()->where('cycle_week', $cycleWeek)->where('weekday_no', 7)->value('preference'))->toBe('unavailable');
+            ->and($teacher->dayPreferences()->where('cycle_week', $cycleWeek)->where('weekday_no', 6)->value('preference'))->toBe('neutral')
+            ->and($teacher->dayPreferences()->where('cycle_week', $cycleWeek)->where('weekday_no', 7)->value('preference'))->toBe('neutral');
     }
 });
 
@@ -69,6 +69,10 @@ it('updates day preferences separately for each cycle week', function () {
         ->assertSee('Седмица 1')
         ->assertSee('Седмица 2')
         ->assertSee('Седмица 3')
+        ->assertSee('Копирай седмица 1 към седмици 2 и 3')
+        ->assertSee('Всички дни са достъпни по подразбиране')
+        ->assertSee('Обобщение')
+        ->assertSee('Натовареност')
         ->assertSee('Отсъствия по дати · допълнителни настройки')
         ->assertDontSee('<details open', false);
 });
@@ -134,6 +138,21 @@ it('warns when a preference change affects scheduled classes and shows teacher s
         'auditorium_hours' => 3,
         'locked' => false,
     ]);
+    TimetableEntry::query()->create([
+        'group_id' => $group->id,
+        'subject_id' => $subject->id,
+        'teacher_id' => $teacher->id,
+        'coverage_type' => 'self_study',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 2,
+        'start_time' => '08:00:00',
+        'end_time' => '08:45:00',
+        'duration_hours' => 1,
+        'auditorium_hours' => 0,
+        'locked' => false,
+    ]);
 
     $preferences = [];
     foreach ([1, 2, 3] as $cycleWeek) {
@@ -142,6 +161,7 @@ it('warns when a preference change affects scheduled classes and shows teacher s
         }
     }
     $preferences[1][1] = 'unavailable';
+    $preferences[1][2] = 'unavailable';
 
     $this->put(route('catalog.teachers.preferred-days', $teacher), ['preferences' => $preferences])
         ->assertRedirect(route('catalog.teachers.show', $teacher))
@@ -153,11 +173,11 @@ it('warns when a preference change affects scheduled classes and shows teacher s
     $this->get(route('catalog.teachers.show', $teacher))
         ->assertOk()
         ->assertSee('Поставени часове по разписания')
-        ->assertSee('15 аудиторни часа за 15-седмичен семестър')
-        ->assertSee('Самоподготовката се задава отделно към дисциплината')
+        ->assertSee('Самоподготовката остава в студентското разписание')
+        ->assertSee('20 преподавателски часа')
         ->assertSee('1 курс · семестър 1 · Илюстрация · група А')
         ->assertSee('1 курс · семестър 1 · Илюстрация · група Б')
-        ->assertSee('АЗ 3 ч.')
+        ->assertDontSee('АЗ 3 ч.')
         ->assertDontSee('Самоподготовка 1 ч.');
 });
 

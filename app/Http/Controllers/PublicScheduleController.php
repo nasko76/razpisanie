@@ -9,7 +9,10 @@ use App\Models\Specialty;
 use App\Models\StudentGroup;
 use App\Models\Teacher;
 use App\Models\TimetableEntry;
+use App\Services\TeacherAssignmentResolver;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
 use Illuminate\View\View;
 
@@ -31,13 +34,14 @@ class PublicScheduleController extends Controller
         'evening' => ['label' => 'Вечер'],
     ];
 
-    public function index(Request $request): View
+    public function index(Request $request, TeacherAssignmentResolver $teacherAssignmentResolver): View
     {
         $filters = $request->validate([
             'specialty_id' => ['nullable', 'integer', 'exists:specialties,id'],
             'course_year' => ['nullable', 'integer', 'between:1,6'],
             'group_id' => ['nullable', 'integer', 'exists:student_groups,id'],
             'cycle_week' => ['nullable', 'integer', 'between:1,3'],
+            'week_view' => ['nullable', 'in:single,all'],
             'term' => ['nullable', 'regex:/^\d{4}\/\d{4}\|(winter|summer)$/'],
         ]);
         $termOptions = AcademicTerm::query()
@@ -77,43 +81,86 @@ class PublicScheduleController extends Controller
             ->when($courseYear !== null, fn ($query) => $query->where('course_year', $courseYear))
             ->orderBy('group_name');
         $groups = $groupsQuery->get();
-        $groupOptions = $groups->map(fn (StudentGroup $group): array => [
+        $allGroups = StudentGroup::query()
+            ->hideUnnumberedIfSubgroupsExist()
+            ->orderBy('group_name')
+            ->get(['id', 'specialty_id', 'curriculum_version_id', 'course_year', 'group_name']);
+        $groupOptions = $allGroups->map(fn (StudentGroup $group): array => [
             'id' => $group->id,
             'group_name' => $group->display_name,
             'specialty_id' => $group->specialty_id,
             'course_year' => $group->course_year,
         ])->values()->all();
+        $courseYearsBySpecialty = $allGroups
+            ->groupBy('specialty_id')
+            ->map(fn (Collection $specialtyGroups): array => $specialtyGroups
+                ->pluck('course_year')
+                ->unique()
+                ->sort()
+                ->values()
+                ->all())
+            ->all();
         $scheduleGroupIds = $selectedGroup !== null
             ? collect([$selectedGroup->id])
             : $groups->pluck('id');
 
         $cycleWeek = (int) ($filters['cycle_week'] ?? 1);
-        $entries = $hasSelection && $scheduleGroupIds->isNotEmpty()
+        $showAllWeeks = ($filters['week_view'] ?? 'single') === 'all';
+        $weeksToShow = $showAllWeeks ? [1, 2, 3] : [$cycleWeek];
+        $allCycleEntries = $hasSelection && $scheduleGroupIds->isNotEmpty()
             ? TimetableEntry::query()
-                ->with(['subject', 'teacher', 'room', 'group'])
+                ->with(['subject', 'teacher', 'room', 'group', 'studentFlow'])
                 ->where(function ($query) use ($scheduleGroupIds): void {
                     $query->whereIn('group_id', $scheduleGroupIds)
                         ->orWhereHas('studentFlow.groups', fn ($groupsQuery) => $groupsQuery->whereIn('student_groups.id', $scheduleGroupIds));
                 })
                 ->where('academic_year', $academicYear)
                 ->where('semester_type', $semesterType)
-                ->where('is_in_pool', false)
-                ->where('cycle_week', $cycleWeek)
+                ->orderBy('cycle_week')
                 ->orderBy('weekday_no')
                 ->orderBy('start_time')
                 ->get()
             : collect();
+        if ($selectedGroup !== null) {
+            $teacherAssignmentResolver->resolveForGroup($allCycleEntries, $selectedGroup, $academicYear, $semesterType);
+        } else {
+            $teacherAssignmentResolver->resolveEntries($allCycleEntries);
+        }
 
-        $schedule = [];
+        $leadTeachersByScope = $allCycleEntries->whereNotNull('subject_id')
+            ->groupBy(fn (TimetableEntry $entry): string => ($entry->student_flow_id !== null
+                ? 'flow:'.$entry->student_flow_id
+                : 'group:'.$entry->group_id).':'.$entry->subject_id)
+            ->map(fn (Collection $subjectEntries): ?Teacher => $subjectEntries->first(
+                fn (TimetableEntry $entry): bool => in_array($entry->coverage_type, ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция'], true)
+                    && $entry->teacher !== null,
+            )?->teacher
+                ?? $subjectEntries->first(fn (TimetableEntry $entry): bool => $entry->teacher !== null)?->teacher)
+            ->all();
+        $entries = $allCycleEntries
+            ->where('is_in_pool', false)
+            ->whereIn('cycle_week', $weeksToShow)
+            ->values();
+
+        $scheduleByWeek = [];
 
         foreach ($entries as $entry) {
             $part = $entry->displayDayPart();
-            $schedule[$entry->weekday_no][$part][] = $entry;
+            $scheduleByWeek[$entry->cycle_week][$entry->weekday_no][$part][] = $entry;
         }
+        $schedule = $scheduleByWeek[$cycleWeek] ?? [];
         $teacherNamesBySubject = $entries->whereNotNull('subject_id')
-            ->groupBy(fn (TimetableEntry $entry): string => $entry->group_id.':'.$entry->subject_id)
+            ->filter(fn (TimetableEntry $entry): bool => in_array($entry->coverage_type, [
+                'lecture', 'Лекции', 'лекции', 'Лекция', 'лекция',
+                'exercise', 'Упражнения', 'упражнения', 'Упражнение', 'упражнение',
+            ], true))
+            ->groupBy(fn (TimetableEntry $entry): string => ($entry->student_flow_id !== null
+                ? 'flow:'.$entry->student_flow_id
+                : 'group:'.$entry->group_id).':'.$entry->subject_id)
             ->map(fn (Collection $subjectEntries): array => $subjectEntries
-                ->groupBy(fn (TimetableEntry $entry): string => $entry->coverage_type ?? '')
+                ->groupBy(fn (TimetableEntry $entry): string => in_array($entry->coverage_type, [
+                    'lecture', 'Лекции', 'лекции', 'Лекция', 'лекция',
+                ], true) ? 'lecture' : 'exercise')
                 ->flatMap(function (Collection $componentEntries, string $coverageType): array {
                     $prefix = match ($coverageType) {
                         'lecture' => 'Лекции: ',
@@ -136,6 +183,7 @@ class PublicScheduleController extends Controller
             'specialties' => Specialty::query()->orderBy('name')->get(),
             'groups' => $groups,
             'groupOptions' => $groupOptions,
+            'courseYearsBySpecialty' => $courseYearsBySpecialty,
             'selectedSpecialtyId' => $specialtyId,
             'selectedCourseYear' => $courseYear,
             'selectedGroup' => $selectedGroup,
@@ -146,7 +194,12 @@ class PublicScheduleController extends Controller
             'semesterType' => $semesterType,
             'semesterLabel' => $semesterType === 'summer' ? 'Летен семестър' : 'Зимен семестър',
             'cycleWeek' => $cycleWeek,
+            'weekView' => $showAllWeeks ? 'all' : 'single',
+            'showAllWeeks' => $showAllWeeks,
+            'weeksToShow' => $weeksToShow,
             'schedule' => $schedule,
+            'scheduleByWeek' => $scheduleByWeek,
+            'entries' => $entries,
             'scheduleNotes' => $hasSelection && $scheduleGroupIds->isNotEmpty()
                 ? ScheduleNote::query()
                     ->with('group')
@@ -158,10 +211,19 @@ class PublicScheduleController extends Controller
                     ->get()
                 : collect(),
             'teacherNamesBySubject' => $teacherNamesBySubject,
+            'leadTeachersByScope' => $leadTeachersByScope,
             'days' => self::DAYS,
             'dayParts' => self::DAY_PARTS,
             'publicScheduleNotice' => SoftwareSetting::text('public_schedule_notice'),
         ]);
+    }
+
+    public function exportPdf(Request $request, TeacherAssignmentResolver $teacherAssignmentResolver): Response
+    {
+        $view = $this->index($request, $teacherAssignmentResolver);
+
+        return Pdf::loadView('schedules.public-pdf', $view->getData())
+            ->download('public-schedule.pdf');
     }
 
     /**

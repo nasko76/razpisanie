@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Досие на преподавател · ФИИ</title>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
     <style>
-        :root { --ink:#17231d; --muted:#6b7771; --line:#e3e9e5; --paper:#fff; --canvas:#f3f6f3; --green:#176b4a; --soft:#e8f4ed; }
+        :root { --ink:var(--ui-text); --muted:var(--ui-muted); --line:var(--ui-line); --paper:var(--ui-panel); --canvas:var(--ui-canvas); --green:var(--ui-primary-active); --soft:#EAF2ED; }
         * { box-sizing:border-box; }
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; text-decoration:none; }
@@ -15,8 +16,12 @@
         .brand { display:flex; align-items:center; gap:10px; font-weight:750; }
         .mark { display:grid; width:38px; height:38px; place-items:center; border-radius:12px; background:var(--green); color:#fff; font:20px Georgia,serif; }
         .heading { align-items:end; margin-bottom:22px; }
+        .teacher-tabs { position:sticky; top:0; z-index:10; display:flex; flex-wrap:wrap; gap:5px; margin:0 0 14px; padding:8px; border:1px solid var(--line); border-radius:11px; background:rgb(255 255 255 / 94%); backdrop-filter:blur(8px); }
+        .teacher-tabs a { display:inline-flex; min-height:32px; align-items:center; padding:0 10px; border-radius:7px; color:var(--muted); font-size:11px; font-weight:700; }
+        .teacher-tabs a:hover,.teacher-tabs a:focus-visible { background:var(--soft); color:var(--green); outline:none; }
         .eyebrow { color:var(--green); font-size:10px; font-weight:800; letter-spacing:.13em; text-transform:uppercase; }
         h1 { margin:5px 0; font-size:clamp(25px,3vw,34px); letter-spacing:-.04em; }
+        .teacher-color-swatch { display:inline-block; width:15px; height:15px; margin-right:5px; border:1px solid var(--line); border-radius:50%; background:var(--teacher-color); vertical-align:1px; }
         h2 { margin:0; font-size:16px; }
         .muted { color:var(--muted); font-size:12px; }
         .warning { margin-bottom:14px; padding:12px 14px; border:1px solid #efc7b5; border-radius:10px; background:#fff6ef; color:#8d401c; }
@@ -46,6 +51,8 @@
         .edit-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
         .edit-form label { margin:0; }
         .edit-form .span { grid-column:1/-1; }
+        .edit-form input[type=color] { display:block; width:100%; min-height:38px; margin-top:5px; padding:4px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+        .color-help { display:block; margin-top:4px; font-size:10px; font-weight:400; }
         .table-wrap { overflow-x:auto; }
         .schedule-matrix { min-width:900px; table-layout:fixed; }
         .schedule-matrix td { min-width:110px; background:#fbfcfb; }
@@ -57,6 +64,8 @@
         td { font-size:12px; }
         .empty { padding:14px 0; color:var(--muted); }
         .form-errors { margin-bottom:14px; color:#a83232; font-size:12px; }
+        .preference-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; }
+        .preference-help { color:var(--muted); font-size:11px; }
         @media(max-width:850px) { .days { grid-template-columns:repeat(4,minmax(0,1fr)); } .assign-form { grid-template-columns:1fr 1fr; } .assign-form .subject-select { grid-column:1/-1; } }
         @media(max-width:500px) { .heading { align-items:start; flex-direction:column; } .days { grid-template-columns:repeat(2,minmax(0,1fr)); } .assign-form,.edit-form { grid-template-columns:1fr; } .assign-form .subject-select,.edit-form .span { grid-column:auto; } }
     </style>
@@ -77,13 +86,21 @@
     <section class="heading">
         <div>
             <div class="eyebrow">Досие на преподавател</div>
-            <h1>{{ $teacher->title }} {{ $teacher->first_name }} {{ $teacher->last_name }}</h1>
+            <h1><span class="teacher-color-swatch" style="--teacher-color: {{ $teacher->color }}"></span>{{ $teacher->title }} {{ $teacher->first_name }} {{ $teacher->last_name }}</h1>
             <p class="muted">{{ $teacher->active ? 'Активен преподавател' : 'Неактивен преподавател' }} · {{ $assignments->count() }} дисциплини в обезпечеността</p>
         </div>
         <a class="button" href="{{ route('catalog.index', ['tab' => 'teachers']) }}">Назад към каталога</a>
     </section>
 
-    <section class="card">
+    <nav class="teacher-tabs" aria-label="Раздели в досието на преподавателя">
+        <a href="#teacher-overview">Обобщение</a>
+        <a href="#teacher-assignments">Възлагания</a>
+        <a href="#teacher-availability">Наличност</a>
+        <a href="#teacher-timetable">Разписание</a>
+        <a href="#teacher-workload">Натовареност</a>
+    </nav>
+
+    <section class="card" id="teacher-overview">
         <header class="card-head"><h2>Основни данни</h2><p class="muted">{{ $isDepartmentHead ? 'Катедра: '.$teacher->department : 'Редактирайте натоварването и активността на преподавателя.' }}</p></header>
         @if($isDepartmentHead)
             <div class="card-body">{{ $teacher->title }} {{ $teacher->first_name }} {{ $teacher->last_name }} · {{ $teacher->department }}</div>
@@ -94,8 +111,9 @@
                 <label>Фамилия<input name="last_name" value="{{ $teacher->last_name }}" required maxlength="100"></label>
                 <label class="span">Академична длъжност<input name="title" value="{{ $teacher->title }}" maxlength="100"></label>
                 <label class="span">Катедра<input name="department" value="{{ $teacher->department }}" maxlength="255"></label>
-                <label>Максимум часове на ден<input name="max_daily_hours" type="number" min="1" max="10" value="{{ min(10, $teacher->max_daily_hours) }}" required></label>
-                <label>Натовареност на седмица<input name="weekly_workload_hours" type="number" min="0" max="80" value="{{ $teacher->weekly_workload_hours }}" required></label>
+                <label>Цвят на разписанието<input name="color" type="color" value="{{ $teacher->color }}" required><span class="muted color-help">Цветът се показва като ивица в блоковете, водещ е лекторът.</span></label>
+                <label>Максимум часове на ден<input name="max_daily_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="10" value="{{ min(10, $teacher->max_daily_hours) }}" required></label>
+                <label>Натовареност на седмица<input name="weekly_workload_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="80" value="{{ $teacher->weekly_workload_hours }}" required></label>
                 <label>Статус<select name="active"><option value="1" @selected($teacher->active)>Активен</option><option value="0" @selected(!$teacher->active)>Неактивен</option></select></label>
                 <button class="button primary" type="submit">Запази данните</button>
             </form>
@@ -106,7 +124,7 @@
         @endif
     </section>
 
-    <section class="card">
+    <section class="card" id="teacher-availability">
         <header class="card-head">
             <h2>Предпочитани дни за провеждане на занятия</h2>
             <p class="muted">Настройте отделно за всяка седмица от триседмичния цикъл.</p>
@@ -119,7 +137,7 @@
                     <div class="days">
                         @foreach($days as $weekday => $day)
                             @php
-                                $current = $dayPreferences->get($cycleWeek)?->get($weekday) ?? ($weekday >= 6 ? 'unavailable' : 'neutral');
+                                $current = $dayPreferences->get($cycleWeek)?->get($weekday) ?? 'neutral';
                             @endphp
                             <fieldset class="day">
                                 <legend class="day-name">{{ $day }}</legend>
@@ -134,31 +152,35 @@
                     </div>
                 </fieldset>
             @endforeach
-            <button class="button primary" type="submit" style="margin-top:15px">Запази предпочитанията</button>
+            <div class="preference-tools">
+                <button class="button" type="button" id="copy-week-one">Копирай седмица 1 към седмици 2 и 3</button>
+                <span class="preference-help">Всички дни са достъпни по подразбиране. „Без предпочитание“ не ограничава планирането.</span>
+                <button class="button primary" type="submit">Запази предпочитанията</button>
+            </div>
         </form>
         <div class="card-body" style="padding-top:0">
-            <h2>Поставени часове по разписания</h2>
-            @php
-                $placedTeacherEntries = $teacherScheduleLoads->where('is_in_pool', false);
-                $semesterWeeks = 5;
-                $semesterAuditoriumHours = (float) $placedTeacherEntries->sum('auditorium_hours') * $semesterWeeks;
-            @endphp
+            <h2 id="teacher-workload">Поставени часове по разписания</h2>
             <p class="muted">
-                {{ $semesterAuditoriumHours }} аудиторни часа за 15-седмичен семестър.
-                Самоподготовката се задава отделно към дисциплината в съответния учебен план.
+                Самоподготовката остава в студентското разписание, но не се включва в преподавателското натоварване или отчет.
+                Часовете за семестъра се изчисляват отделно за всяка учебна година и семестър според календара.
                 Заданията са показани по седмица от триседмичния цикъл, ден и част от деня.
             </p>
             <div class="table-wrap">
                 @forelse($teacherScheduleLoads->groupBy(fn ($entry): string => $entry->academic_year.'|'.$entry->semester_type) as $scopeEntries)
                     @php
                         $scope = $scopeEntries->first();
+                        $academicTerm = $academicTerms->get($scope->academic_year.'|'.$scope->semester_type);
+                        $semesterTeacherHours = $scopeEntries
+                            ->where('is_in_pool', false)
+                            ->sum(fn ($entry): float => $workloadCalculator->entrySemesterHours($entry, $academicTerm));
+                        $formattedSemesterTeacherHours = rtrim(rtrim(number_format($semesterTeacherHours, 2, '.', ''), '0'), '.');
                         $dayParts = [
                             ['label' => 'Сутрин', 'after' => null, 'before' => '12:00'],
                             ['label' => 'Следобед', 'after' => '12:00', 'before' => '16:00'],
                             ['label' => 'Вечер', 'after' => '16:00', 'before' => null],
                         ];
                     @endphp
-                    <h3 style="margin:18px 0 6px">{{ $scope->academic_year }} · {{ $scope->semester_type === 'winter' ? 'Зимен семестър' : 'Летен семестър' }}</h3>
+                    <h3 style="margin:18px 0 6px">{{ $scope->academic_year }} · {{ $scope->semester_type === 'winter' ? 'Зимен семестър' : 'Летен семестър' }} · {{ $formattedSemesterTeacherHours }} преподавателски часа</h3>
                     @foreach([1, 2, 3] as $cycleWeek)
                         <fieldset class="week-grid">
                             <legend>Седмица {{ $cycleWeek }}</legend>
@@ -183,7 +205,6 @@
                                                 <td>
                                                     @forelse($cellEntries as $entry)
                                                         @php
-                                                            $auditoriumHours = rtrim(rtrim(number_format((float) $entry->auditorium_hours, 2, '.', ''), '0'), '.');
                                                             $semesterParity = $scope->semester_type === 'winter' ? 1 : 0;
                                                             $entryGroups = $entry->studentFlow?->groups->isNotEmpty()
                                                                 ? $entry->studentFlow->groups
@@ -210,9 +231,8 @@
                                                         @endphp
                                                         <span class="load-entry">
                                                             <strong>{{ $entry->subject?->name ?? $entry->custom_subject_name }}</strong><br>
-                                                            <span class="muted">{{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }} · {{ $entry->duration_hours }} уч. ч.</span><br>
+                                                            <span class="muted">{{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }} · {{ $entry->duration_hours }} уч. ч. · {{ $entry->room?->name ?? 'Без зала' }}</span><br>
                                                             <span class="muted">{{ $coverageLabel }} · {{ $groupLabels }}</span><br>
-                                                            <span class="muted">АЗ {{ $auditoriumHours }} ч.</span>
                                                         </span>
                                                     @empty
                                                         <span class="muted">—</span>
@@ -235,14 +255,14 @@
                 @if($pooledTeacherEntries->isNotEmpty())
                     <h3 style="margin-top:20px">Във временния пул</h3>
                     @foreach($pooledTeacherEntries as $entry)
-                        <p class="muted">{{ $entry->subject?->name ?? $entry->custom_subject_name }} · {{ $entry->academic_year }} · седмица {{ $entry->cycle_week }} · {{ $days[$entry->weekday_no] ?? '' }} · {{ $entry->duration_hours }} уч. ч.</p>
+                        <p class="muted">{{ $entry->subject?->name ?? $entry->custom_subject_name }} · {{ $entry->academic_year }} · седмица {{ $entry->cycle_week }} · {{ $days[$entry->weekday_no] ?? '' }} · {{ $entry->duration_hours }} уч. ч. · {{ $entry->room?->name ?? 'Без зала' }}</p>
                     @endforeach
                 @endif
             </div>
         </div>
     </section>
 
-    <section class="card">
+    <section class="card" id="teacher-absences">
         <details>
             <summary style="padding:17px 19px;font-size:16px">Отсъствия по дати · допълнителни настройки</summary>
             <header class="card-head">
@@ -277,7 +297,7 @@
         </details>
     </section>
 
-    <section class="card">
+    <section class="card" id="teacher-assignments">
         <header class="card-head">
             <h2>Преподавателска обезпеченост</h2>
             <p class="muted">Дисциплини от всички специалности, курсове и версии на планове.</p>
@@ -310,9 +330,9 @@
                 </label>
                 <label id="flow-field">Общ поток
                     <select name="student_flow_id">
-                        <option value="">Не е обща лекция</option>
+                        <option value="">Без общ поток</option>
                         @foreach($studentFlows as $flow)
-                            <option value="{{ $flow->id }}" data-subject="{{ $flow->subject_id }}">{{ $flow->subject?->name }} · {{ $flow->name }} · {{ $flow->groups->count() }} курса</option>
+                            <option value="{{ $flow->id }}" data-subject="{{ $flow->subject_id }}" data-coverage-types="{{ implode(',', $flow->coverageTypes()) }}">{{ $flow->subject?->name }} · {{ $flow->name }} · {{ $flow->groups->count() }} курса</option>
                         @endforeach
                     </select>
                 </label>
@@ -350,8 +370,24 @@
     </section>
 </main>
 <script>
+    document.getElementById('copy-week-one')?.addEventListener('click', () => {
+        for (const weekday of [1, 2, 3, 4, 5, 6, 7]) {
+            const selected = document.querySelector(`input[name="preferences[1][${weekday}]"]:checked`);
+            if (!selected) {
+                continue;
+            }
+
+            for (const cycleWeek of [2, 3]) {
+                const target = document.querySelector(`input[name="preferences[${cycleWeek}][${weekday}]"][value="${selected.value}"]`);
+                if (target) {
+                    target.checked = true;
+                }
+            }
+        }
+    });
+
     const subjectSelect = document.getElementById('curriculum-subject');
-    subjectSelect.addEventListener('change', () => {
+    subjectSelect?.addEventListener('change', () => {
         const option = subjectSelect.selectedOptions[0];
         const form = document.getElementById('teacher-assignment-form');
         form.elements.subject_id.value = option.dataset.subject ?? '';
@@ -361,29 +397,24 @@
     });
     const coverageType = document.getElementById('coverage-type');
     const flowField = document.getElementById('flow-field');
-    const flowSelect = flowField.querySelector('select');
-    const updateFlowSubjectOptions = () => {
+    const flowSelect = flowField?.querySelector('select');
+    const updateFlowOptions = () => {
         const selectedSubject = subjectSelect.selectedOptions[0]?.dataset.subject ?? '';
         for (const option of flowSelect.options) {
             if (option.value !== '') {
-                option.hidden = option.dataset.subject !== selectedSubject;
+                const supportsCoverage = option.dataset.coverageTypes.split(',').includes(coverageType.value);
+                option.hidden = option.dataset.subject !== selectedSubject || !supportsCoverage;
                 if (option.hidden && option.selected) {
                     flowSelect.value = '';
                 }
             }
         }
     };
-    subjectSelect.addEventListener('change', updateFlowSubjectOptions);
-    const updateFlowAvailability = () => {
-        const isLecture = coverageType.value === 'lecture';
-        flowSelect.disabled = !isLecture;
-        if (!isLecture) {
-            flowSelect.value = '';
-        }
-    };
-    coverageType.addEventListener('change', updateFlowAvailability);
-    updateFlowSubjectOptions();
-    updateFlowAvailability();
+    subjectSelect?.addEventListener('change', updateFlowOptions);
+    coverageType?.addEventListener('change', updateFlowOptions);
+    if (subjectSelect && flowSelect && coverageType) {
+        updateFlowOptions();
+    }
 </script>
 </body>
 </html>

@@ -34,7 +34,7 @@
                         <p class="mt-4 rounded-md bg-green-50 p-3 text-sm text-green-900">
                             Добавено: {{ $entry['subject'] }}, седмица {{ $entry['cycle_week'] }},
                             {{ $weekdays[$entry['weekday_no']] ?? $entry['weekday_no'] }}
-                            {{ $entry['start_time'] }}–{{ $entry['end_time'] }}, {{ $entry['room'] ?? 'без зала' }}
+                            {{ $entry['start_time'] }}–{{ $entry['end_time'] }} · {{ $entry['duration_hours'] ?? '—' }} уч. ч. · {{ $entry['room'] ?? 'без зала' }}
                         </p>
                     @endforeach
 
@@ -43,12 +43,12 @@
                             <p class="font-medium">Променено: {{ $change['after']['subject'] }}, седмица {{ $change['after']['cycle_week'] }}</p>
                             <p class="mt-1">
                                 Преди: {{ $weekdays[$change['before']['weekday_no']] ?? $change['before']['weekday_no'] }}
-                                {{ $change['before']['start_time'] }}–{{ $change['before']['end_time'] }},
+                                {{ $change['before']['start_time'] }}–{{ $change['before']['end_time'] }} · {{ $change['before']['duration_hours'] ?? '—' }} уч. ч. ·
                                 {{ $change['before']['room'] ?? 'без зала' }}
                             </p>
                             <p>
                                 След: {{ $weekdays[$change['after']['weekday_no']] ?? $change['after']['weekday_no'] }}
-                                {{ $change['after']['start_time'] }}–{{ $change['after']['end_time'] }},
+                                {{ $change['after']['start_time'] }}–{{ $change['after']['end_time'] }} · {{ $change['after']['duration_hours'] ?? '—' }} уч. ч. ·
                                 {{ $change['after']['room'] ?? 'без зала' }}
                             </p>
                         </div>
@@ -58,7 +58,7 @@
                         <p class="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-900">
                             Премахнато: {{ $entry['subject'] }}, седмица {{ $entry['cycle_week'] }},
                             {{ $weekdays[$entry['weekday_no']] ?? $entry['weekday_no'] }}
-                            {{ $entry['start_time'] }}–{{ $entry['end_time'] }}
+                            {{ $entry['start_time'] }}–{{ $entry['end_time'] }} · {{ $entry['duration_hours'] ?? '—' }} уч. ч.
                         </p>
                     @endforeach
                 </section>

@@ -12,6 +12,7 @@ use App\Http\Controllers\TeacherDayPreferenceController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [PublicScheduleController::class, 'index'])->name('home');
+Route::get('/public-schedule/export/pdf', [PublicScheduleController::class, 'exportPdf'])->name('public-schedule.export-pdf');
 
 Route::middleware(['auth', 'role:admin|department_head'])->group(function () {
     Route::get('/admin/catalog', [CatalogController::class, 'index'])->name('catalog.index');
@@ -26,6 +27,7 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
 
     Route::get('/admin/catalog/coverage-report', [CatalogController::class, 'coverageReport'])->name('catalog.coverage-report');
     Route::post('/admin/catalog/academic-terms/planning', [CatalogController::class, 'createPlanningAcademicTerm'])->name('catalog.academic-terms.plan');
+    Route::patch('/admin/catalog/academic-terms/{academicTerm}/calendar', [CatalogController::class, 'updateAcademicTermCalendar'])->name('catalog.academic-terms.calendar.update');
     Route::post('/admin/catalog/academic-terms/{academicTerm}/current', [CatalogController::class, 'makeAcademicTermCurrent'])->name('catalog.academic-terms.current');
     Route::post('/admin/catalog/academic-terms/archive-year', [CatalogController::class, 'archiveAcademicYear'])->name('catalog.academic-terms.archive-year');
     Route::post('/admin/catalog/academic-terms/{academicTerm}/copy-previous', [CatalogController::class, 'copyPreviousPlanningTerm'])->name('catalog.academic-terms.copy-previous');
@@ -75,8 +77,15 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
     Route::post('/schedules/refresh', [ScheduleController::class, 'refresh'])->name('schedules.refresh');
     Route::post('/schedules/copy-previous-term', [ScheduleController::class, 'copyPreviousTerm'])->name('schedules.copy-previous-term');
     Route::post('/schedules/test', [ScheduleController::class, 'test'])->name('schedules.test');
+    Route::post('/schedules/optimization/preview', [ScheduleController::class, 'previewOptimization'])->name('schedules.optimization.preview');
+    Route::post('/schedules/optimization/apply', [ScheduleController::class, 'applyOptimization'])->name('schedules.optimization.apply');
     Route::post('/schedules/entries', [ScheduleController::class, 'storeManualEntry'])->name('schedules.entries.store');
+    Route::patch('/schedules/{entry}/split-hours', [ScheduleController::class, 'splitEntryHours'])->name('schedules.entries.split-hours');
+    Route::post('/schedules/{entry}/allocate-pool-entry', [ScheduleController::class, 'allocatePoolEntry'])->name('schedules.entries.allocate-pool');
+    Route::post('/schedules/{entry}/distribute-pool-evenly', [ScheduleController::class, 'distributePoolEntriesEvenly'])->name('schedules.entries.distribute-pool');
+    Route::post('/schedules/{entry}/merge-matching-flow', [ScheduleController::class, 'mergeMatchingEntriesIntoFlow'])->name('schedules.entries.merge-flow');
     Route::put('/schedules/note', [ScheduleController::class, 'updateNote'])->name('schedules.note.update');
+    Route::patch('/schedules/rooms/{room}/capacity', [ScheduleController::class, 'updateRoomCapacity'])->name('schedules.rooms.capacity.update');
     Route::get('/schedules/{group}/history', [ScheduleController::class, 'history'])->name('schedules.history');
     Route::patch('/schedules/{entry}', [ScheduleController::class, 'update'])->name('schedules.update');
     Route::patch('/schedules/{entry}/pool', [ScheduleController::class, 'park'])->name('schedules.park');

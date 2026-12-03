@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Учебно разписание · ФИИ</title>
+    @vite(['resources/css/app.css'])
     <style>
-        :root { color-scheme: light; --ink:#17231d; --muted:#6b7771; --line:#e3e9e5; --paper:#fff; --canvas:#f3f6f3; --green:#176b4a; --soft:#e8f4ed; }
+        :root { color-scheme: light; --ink:var(--ui-text); --muted:var(--ui-muted); --line:var(--ui-line); --paper:var(--ui-panel); --canvas:var(--ui-canvas); --green:var(--ui-primary-active); --soft:#EAF2ED; }
         * { box-sizing:border-box; }
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; text-decoration:none; }
@@ -34,29 +35,51 @@
         .term { margin-top:19px; padding-top:15px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
         .term strong { display:block; margin-top:4px; color:var(--ink); font-size:13px; }
         .schedule-head { padding:17px 19px; border-bottom:1px solid var(--line); }
-        .cycle { display:flex; gap:7px; }
+        .schedule-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:10px; }
+        .cycle,.public-actions { display:flex; flex-wrap:wrap; gap:7px; }
         .cycle a { padding:7px 10px; border:1px solid var(--line); border-radius:9px; color:var(--muted); font-size:12px; font-weight:700; white-space:nowrap; }
         .cycle a.active { border-color:var(--green); background:var(--soft); color:var(--green); }
+        .public-actions .button { min-height:36px; padding:0 10px; font-size:12px; }
         .grid-wrap { overflow-x:auto; padding:12px; }
-        table { width:100%; min-width:850px; border-collapse:separate; border-spacing:6px; table-layout:fixed; }
-        th { padding:8px; color:var(--muted); font-size:11px; font-weight:750; text-align:left; text-transform:uppercase; letter-spacing:.06em; }
-        th:first-child { width:120px; }
-        td { vertical-align:top; }
-        .block-label { min-height:100px; padding:12px 10px; border-radius:10px; background:#f6f8f6; color:var(--muted); font-size:11px; }
+        .schedule-table { display:block; width:100%; min-width:850px; }
+        .schedule-table thead,.schedule-table tbody { display:block; }
+        .schedule-table tr { display:grid; grid-template-columns:minmax(108px,120px) repeat(7,minmax(0,1fr)); align-items:stretch; gap:6px; margin-bottom:6px; }
+        .schedule-table th,.schedule-table td { display:block; min-width:0; }
+        .schedule-table th { padding:8px; color:var(--muted); font-size:11px; font-weight:750; text-align:left; text-transform:uppercase; letter-spacing:.06em; }
+        .schedule-table tbody td { display:flex; }
+        .block-label { height:100%; min-height:100px; padding:12px 10px; border-radius:10px; background:#f6f8f6; color:var(--muted); font-size:11px; }
         .block-label strong { display:block; margin-bottom:5px; color:var(--ink); font-size:12px; }
-        .cell { min-height:100px; padding:5px; border:1px solid #edf1ed; border-radius:10px; background:#fbfcfb; }
-        .lesson { margin-bottom:5px; padding:9px; border:1px solid #dfe9e2; border-left:3px solid var(--green); border-radius:8px; background:#f3faf5; }
+        .cell { display:flex; min-height:100px; flex:1; flex-direction:column; padding:5px; border:1px solid #edf1ed; border-radius:10px; background:#fbfcfb; }
+        .lesson { margin-bottom:5px; padding:9px; border:1px solid #dfe9e2; border-left:5px solid var(--teacher-color,#F3F6F4); border-radius:8px; background:var(--teacher-color-soft,#F3F6F4); }
+        .lesson.flow-entry { border-style:dashed; border-left-style:solid; }
         .lesson:last-child { margin-bottom:0; }
         .lesson-title { display:block; font-size:12px; font-weight:750; }
         .lesson-meta { display:block; margin-top:4px; color:var(--muted); font-size:10px; line-height:1.45; }
-        .empty-cell { display:grid; min-height:88px; place-items:center; color:#a2ada6; font-size:11px; }
+        .empty-cell { display:grid; min-height:88px; flex:1; place-items:center; color:#a2ada6; font-size:11px; }
+        .week-schedule + .week-schedule { margin-top:10px; }
+        .week-title { margin:2px 18px 0; color:var(--green); font-size:13px; }
         .empty-state { padding:48px 22px; text-align:center; }
         .empty-state .symbol { font-size:32px; }
         .empty-state h2 { margin:8px 0; }
         .empty-state p { max-width:420px; margin:0 auto; color:var(--muted); }
         .mobile-note { display:none; padding:0 19px 14px; color:var(--muted); font-size:11px; }
         @media(max-width:900px) { .layout { grid-template-columns:1fr; } .heading { align-items:start; flex-direction:column; } }
-        @media(max-width:560px) { .shell { padding:17px 12px 32px; } .topbar { margin-bottom:25px; } .brand span:last-child { display:none; } .toplinks { gap:9px; } .schedule-head { align-items:start; flex-direction:column; } .mobile-note { display:block; } }
+        @media(max-width:560px) { .shell { padding:17px 12px 32px; } .topbar { margin-bottom:25px; } .brand span:last-child { display:none; } .toplinks { gap:9px; } .schedule-head { align-items:start; flex-direction:column; } .schedule-controls { justify-content:flex-start; } .mobile-note { display:block; } }
+        @page { size:landscape; margin:10mm; }
+        @media print {
+            body { background:#fff; }
+            .shell { max-width:none; padding:0; }
+            .topbar,.heading,.filters,.schedule-controls,.mobile-note { display:none !important; }
+            .layout { display:block; }
+            .panel { overflow:visible; border:0; box-shadow:none; }
+            .schedule-head { padding:0 0 10px; }
+            .grid-wrap { overflow:visible; padding:0; }
+            .schedule-table { min-width:0; }
+            .schedule-table tr { grid-template-columns:100px repeat(7,minmax(0,1fr)); gap:3px; margin-bottom:3px; break-inside:avoid; }
+            .block-label,.cell { min-height:70px; }
+            .week-schedule { break-after:page; }
+            .week-schedule:last-child { break-after:auto; }
+        }
     </style>
 </head>
 <body>
@@ -98,11 +121,11 @@
                 </select>
 
                 <label for="course_year">Курс</label>
-                <select id="course_year" name="course_year" required>
+                <select id="course_year" name="course_year" required @disabled($selectedSpecialtyId === null || empty($courseYearsBySpecialty[$selectedSpecialtyId] ?? []))>
                     <option value="">Изберете курс</option>
-                    @for($year = 1; $year <= 6; $year++)
+                    @foreach($courseYearsBySpecialty[$selectedSpecialtyId] ?? [] as $year)
                         <option value="{{ $year }}" @selected($selectedCourseYear === $year)>{{ $year }}. курс</option>
-                    @endfor
+                    @endforeach
                 </select>
 
                 <div id="group-filter" @if(!$hasSelection || $groups->isEmpty()) hidden @endif>
@@ -117,6 +140,7 @@
 
                 @if($hasSelection)
                     <input type="hidden" name="cycle_week" value="{{ $cycleWeek }}">
+                    <input type="hidden" name="week_view" value="{{ $weekView }}">
                 @endif
                 <button class="button primary" type="submit">Покажи разписанието</button>
 
@@ -142,61 +166,112 @@
                             <h2>{{ $selectedGroup ? $selectedGroup->display_name : $selectedCourseYear.'. курс' }}</h2>
                             <span class="muted">{{ $specialties->firstWhere('id', $selectedSpecialtyId)?->name }} · {{ $academicYear }} · {{ $semesterLabel }}</span>
                         </div>
-                        <nav class="cycle" aria-label="Седмица от цикъла">
-                            @foreach([1, 2, 3] as $week)
-                                <a class="{{ $cycleWeek === $week ? 'active' : '' }}" href="{{ route('home', request()->except('cycle_week') + ['cycle_week' => $week]) }}" aria-current="{{ $cycleWeek === $week ? 'page' : 'false' }}">Седмица {{ $week }}</a>
-                            @endforeach
-                        </nav>
+                        <div class="schedule-controls">
+                            <nav class="cycle" aria-label="Седмица от цикъла">
+                                @foreach([1, 2, 3] as $week)
+                                    @php
+                                        $isCurrentWeek = !$showAllWeeks && $cycleWeek === $week;
+                                    @endphp
+                                    <a class="{{ $isCurrentWeek ? 'active' : '' }}" href="{{ route('home', array_merge(request()->except('week_view'), ['cycle_week' => $week])) }}" aria-current="{{ $isCurrentWeek ? 'page' : 'false' }}">Седмица {{ $week }}</a>
+                                @endforeach
+                                <a class="{{ $showAllWeeks ? 'active' : '' }}" href="{{ route('home', array_merge(request()->except(['cycle_week', 'week_view']), ['week_view' => 'all'])) }}" aria-current="{{ $showAllWeeks ? 'page' : 'false' }}">Всички седмици</a>
+                            </nav>
+                            <div class="public-actions">
+                                <a class="button" href="{{ route('public-schedule.export-pdf', request()->query()) }}">Експорт PDF</a>
+                                <button class="button" type="button" id="print-schedule">Печат</button>
+                            </div>
+                        </div>
                     </header>
                     @foreach($scheduleNotes as $scheduleNote)
                         <p class="notice"><strong>{{ $scheduleNote->group?->display_name }}:</strong> {{ $scheduleNote->note }}</p>
                     @endforeach
                     <p class="mobile-note">Плъзнете таблицата настрани, за да видите всички дни.</p>
-                    <div class="grid-wrap">
-                        <table>
-                            <thead><tr><th>Част от деня</th>@foreach($days as $day)<th>{{ $day }}</th>@endforeach</tr></thead>
-                            <tbody>
-                                @foreach($dayParts as $part => $definition)
-                                    <tr>
-                                        <th><div class="block-label"><strong>{{ $definition['label'] }}</strong></div></th>
-                                        @foreach($days as $dayNo => $day)
-                                            <td><div class="cell">
-                                                @forelse($schedule[$dayNo][$part] ?? [] as $entry)
-                                                    <article class="lesson">
-                                                        <span class="lesson-title">{{ $entry->custom_subject_name ?: $entry->subject?->name }}</span>
-                                                        @php
-                                                            $subjectTeacherNames = $teacherNamesBySubject[$entry->group_id.':'.$entry->subject_id] ?? [];
-                                                            if ($subjectTeacherNames === [] && $entry->teacher) {
-                                                                $coverageLabel = $entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '');
-                                                                $subjectTeacherNames[] = $coverageLabel.trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name);
-                                                            }
-                                                        @endphp
-                                                        <span class="lesson-meta">{{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }}@if($subjectTeacherNames !== []) · {{ implode(', ', $subjectTeacherNames) }}@endif @if($entry->room) · {{ $entry->room->name }}@endif</span>
-                                                        @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $entry->studentFlow->name }}</span>@endif
-                                                        @if(!$selectedGroup)<span class="lesson-meta">{{ $entry->group?->display_name }}</span>@endif
-                                                        @if($entry->note)<span class="lesson-meta">{{ $entry->note }}</span>@endif
-                                                    </article>
-                                                @empty
-                                                    <div class="empty-cell">—</div>
-                                                @endforelse
-                                            </div></td>
+                    @foreach($weeksToShow as $week)
+                        <section class="week-schedule" aria-label="Седмица {{ $week }}">
+                            @if($showAllWeeks)<h3 class="week-title">Седмица {{ $week }}</h3>@endif
+                            <div class="grid-wrap">
+                                <table class="schedule-table" role="table">
+                                    <thead><tr role="row"><th role="columnheader">Част от деня</th>@foreach($days as $day)<th role="columnheader">{{ $day }}</th>@endforeach</tr></thead>
+                                    <tbody>
+                                        @foreach($dayParts as $part => $definition)
+                                            <tr role="row">
+                                                <th role="rowheader"><div class="block-label"><strong>{{ $definition['label'] }}</strong></div></th>
+                                                @foreach($days as $dayNo => $day)
+                                                    <td role="cell"><div class="cell">
+                                                        @forelse($scheduleByWeek[$week][$dayNo][$part] ?? [] as $entry)
+                                                            @php
+                                                                $leadTeacherKey = ($entry->student_flow_id !== null
+                                                                    ? 'flow:'.$entry->student_flow_id
+                                                                    : 'group:'.$entry->group_id).':'.$entry->subject_id;
+                                                                $leadTeacher = $leadTeachersByScope[$leadTeacherKey] ?? $entry->teacher;
+                                                                $leadTeacherColor = $leadTeacher?->color ?? '#F3F6F4';
+                                                                $teacherNamesKey = $leadTeacherKey;
+                                                            @endphp
+                                                            <article class="lesson {{ $entry->student_flow_id ? 'flow-entry' : '' }}" style="--teacher-color: {{ $leadTeacherColor }}; --teacher-color-soft: {{ $leadTeacherColor }}1A">
+                                                                <span class="lesson-title">{{ $entry->custom_subject_name ?: $entry->subject?->name }}</span>
+                                                                @php
+                                                                    $subjectTeacherNames = $entry->coverage_type === 'self_study'
+                                                                        ? []
+                                                                        : ($teacherNamesBySubject[$teacherNamesKey] ?? []);
+                                                                    if ($subjectTeacherNames === [] && $entry->teacher) {
+                                                                        $coverageLabel = $entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '');
+                                                                        $subjectTeacherNames[] = $coverageLabel.trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name);
+                                                                    }
+                                                                @endphp
+                                                                <span class="lesson-meta">
+                                                                    {{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }}
+                                                                    · {{ $entry->duration_hours }} уч. ч.
+                                                                    · {{ $entry->room?->name ?? 'Без зала' }}
+                                                                    @if($entry->coverage_type === 'self_study') · Самоподготовка@endif
+                                                                </span>
+                                                                @if($subjectTeacherNames !== [])
+                                                                    <div class="lesson-meta lesson-teachers">
+                                                                        @foreach($subjectTeacherNames as $subjectTeacherName)
+                                                                            <div>{{ $subjectTeacherName }}</div>
+                                                                        @endforeach
+                                                                    </div>
+                                                                @endif
+                                                                @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $entry->studentFlow->name }}</span>@endif
+                                                                @if(!$selectedGroup)<span class="lesson-meta">{{ $entry->group?->display_name }}</span>@endif
+                                                                @if($entry->note)<span class="lesson-meta">{{ $entry->note }}</span>@endif
+                                                            </article>
+                                                        @empty
+                                                            <div class="empty-cell">—</div>
+                                                        @endforelse
+                                                    </div></td>
+                                                @endforeach
+                                            </tr>
                                         @endforeach
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
-                    </div>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+                    @endforeach
                 @endif
             </section>
         </div>
     </main>
     <script>
         const groups = @json($groupOptions);
+        const courseYearsBySpecialty = @json($courseYearsBySpecialty);
         const specialty = document.getElementById('specialty_id');
         const course = document.getElementById('course_year');
         const groupFilter = document.getElementById('group-filter');
         const groupSelect = document.getElementById('group_id');
         const selectedGroup = @json($selectedGroup?->id);
+
+        function refreshCourses(preserveSelection = true) {
+            const previousCourse = course.value;
+            const availableYears = courseYearsBySpecialty[specialty.value] ?? [];
+            course.replaceChildren(new Option('Изберете курс', ''));
+            availableYears.forEach((year) => {
+                course.add(new Option(`${year}. курс`, year));
+            });
+            course.disabled = specialty.value === '' || availableYears.length === 0;
+            course.value = preserveSelection && availableYears.map(String).includes(previousCourse)
+                ? previousCourse
+                : '';
+        }
 
         function refreshGroups() {
             if (!groupSelect) {
@@ -215,8 +290,14 @@
             groupFilter.hidden = available.length === 0;
         }
 
-        specialty.addEventListener('change', refreshGroups);
+        specialty.addEventListener('change', () => {
+            refreshCourses(false);
+            refreshGroups();
+        });
         course.addEventListener('change', refreshGroups);
+        refreshCourses();
+        refreshGroups();
+        document.getElementById('print-schedule')?.addEventListener('click', () => window.print());
     </script>
 </body>
 </html>

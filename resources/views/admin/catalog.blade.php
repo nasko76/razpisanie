@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Учебни данни · ФИИ</title>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
     <style>
-        :root { --ink:#17231d; --muted:#6b7771; --line:#e3e9e5; --paper:#fff; --canvas:#f3f6f3; --green:#176b4a; --soft:#e8f4ed; --red:#a64b20; }
+        :root { --ink:var(--ui-text); --muted:var(--ui-muted); --line:var(--ui-line); --paper:var(--ui-panel); --canvas:var(--ui-canvas); --green:var(--ui-primary-active); --soft:#EAF2ED; --red:#a64b20; }
         * { box-sizing:border-box; }
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; text-decoration:none; }
@@ -81,6 +82,9 @@
         .tabnav { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 16px; }
         .tabnav a { display:inline-flex; min-height:40px; align-items:center; padding:0 14px; border:1px solid var(--line); border-radius:10px; background:#fff; font-weight:700; }
         .tabnav a.active { border-color:var(--green); background:var(--soft); color:var(--green); }
+        .flow-coverage { display:grid; gap:6px; border:1px solid var(--line); border-radius:8px; }
+        .flow-coverage label { display:flex; align-items:center; gap:7px; color:var(--ink); }
+        .flow-coverage input[type="radio"] { width:16px; min-height:16px; margin:0; accent-color:var(--green); }
         @media(max-width:850px) { .sections { grid-template-columns:1fr; } .sections>.card:only-child { grid-column:auto; } .card.wide { grid-column:auto; } .heading { align-items:start; flex-direction:column; } .list.three-columns { grid-template-columns:repeat(2,minmax(0,1fr)); } }
         @media(max-width:520px) { .forms,.edit-form,.list.three-columns { grid-template-columns:1fr; } .span { grid-column:auto; } .topbar { align-items:flex-start; } }
         @media(max-width:1500px) { .teacher-directory { grid-template-columns:repeat(4,minmax(0,1fr)); } }
@@ -121,13 +125,22 @@
         @endif
 
         <nav class="tabnav" aria-label="Секции на учебния каталог">
-            @foreach(($isDepartmentHead ? ['teachers' => 'Преподаватели'] : ['plans' => 'Учебни планове', 'subjects' => 'Дисциплини', 'teachers' => 'Преподаватели', 'organization' => 'Курс и групи']) as $tab => $label)
+            @foreach(($isDepartmentHead ? ['teachers' => 'Преподаватели'] : [
+                'terms' => 'Учебна година и семестри',
+                'specialties' => 'Специалности',
+                'plans' => 'Версии на учебни планове',
+                'subjects' => 'Дисциплини',
+                'teachers' => 'Преподаватели',
+                'groups' => 'Курс и групи',
+                'flows' => 'Потоци',
+                'rooms' => 'Зали и ателиета',
+            ]) as $tab => $label)
                 <a href="{{ route('catalog.index', ['tab' => $tab]) }}" @if($activeTab === $tab) class="active" aria-current="page" @endif>{{ $label }}</a>
             @endforeach
         </nav>
 
         <div class="sections">
-            @if($activeTab === 'plans')
+            @if($activeTab === 'terms')
             <section class="card wide">
                 <div class="section-head">
                     <div>
@@ -147,6 +160,12 @@
                         </div>
                         @if($currentAcademicTerm)
                             <a class="button" style="margin-top:8px" href="{{ route('schedules.index', ['academic_year' => $currentAcademicTerm->academic_year, 'semester_type' => $currentAcademicTerm->semester_type]) }}">Отвори текущото разписание</a>
+                            <form method="POST" action="{{ route('catalog.academic-terms.calendar.update', $currentAcademicTerm) }}" class="forms" style="margin-top:10px">
+                                @csrf
+                                @method('PATCH')
+                                <label>Учебни седмици<input type="text" inputmode="numeric" pattern="[0-9]*" name="teaching_weeks" min="1" max="52" value="{{ $currentAcademicTerm->teaching_weeks }}" required></label>
+                                <button class="button" type="submit">Запази календар</button>
+                            </form>
                         @endif
                     </div>
                     <div class="item">
@@ -160,6 +179,12 @@
                         </div>
                         @if($planningAcademicTerm)
                             <a class="button primary" style="margin-top:8px" href="{{ route('schedules.index', ['academic_year' => $planningAcademicTerm->academic_year, 'semester_type' => $planningAcademicTerm->semester_type]) }}">Планирай {{ $planningAcademicTerm->semester_type === 'summer' ? 'Лято ' : 'Зима ' }}{{ $planningAcademicTerm->academic_year }}</a>
+                            <form method="POST" action="{{ route('catalog.academic-terms.calendar.update', $planningAcademicTerm) }}" class="forms" style="margin-top:10px">
+                                @csrf
+                                @method('PATCH')
+                                <label>Учебни седмици<input type="text" inputmode="numeric" pattern="[0-9]*" name="teaching_weeks" min="1" max="52" value="{{ $planningAcademicTerm->teaching_weeks }}" required></label>
+                                <button class="button" type="submit">Запази календар</button>
+                            </form>
                             <form method="POST" action="{{ route('catalog.academic-terms.copy-previous', $planningAcademicTerm) }}" style="display:inline" onsubmit="return confirm('Ще се запазят местата на съвпадащите занятия, ще се приложат текущите преподавателски възлагания, а новите занятия ще бъдат добавени в пула. Продължаване?')">
                                 @csrf
                                 <button class="button" type="submit">Копирай предишното разписание</button>
@@ -198,7 +223,7 @@
             </section>
             @endif
 
-            @if($activeTab === 'plans')
+            @if($activeTab === 'specialties')
             <section class="card">
                 <div class="section-head"><div><h2>Специалности</h2><p>Учебни направления и образователни степени</p></div><span class="pill">{{ $specialties->count() }}</span></div>
                 <form class="forms" method="POST" action="{{ route('catalog.specialties.store') }}">
@@ -243,7 +268,7 @@
                     @csrf
                     <label class="span">Специалност<select name="specialty_id" required>@foreach($specialties as $specialty)<option value="{{ $specialty->id }}">{{ $specialty->name }}</option>@endforeach</select></label>
                     <label>Име на версията<input name="name" placeholder="Учебен план 2026" required></label>
-                    <label>Година на версията<input name="version_year" type="number" min="2000" max="2200" value="{{ now()->year }}" required></label>
+                    <label>Година на версията<input name="version_year" type="text" inputmode="numeric" pattern="[0-9]*" min="2000" max="2200" value="{{ now()->year }}" required></label>
                     <label>Текущ семестър<select name="current_semester">@foreach([1, 2, 3, 4] as $semester)<option value="{{ $semester }}" @selected($semester === 1)>{{ $semester }}</option>@endforeach</select></label>
                     <label>В сила от<input name="active_from" type="date"></label>
                     <label>В сила до<input name="active_to" type="date"></label>
@@ -265,16 +290,16 @@
             </section>
             @endif
 
-            @if($activeTab === 'organization')
+            @if($activeTab === 'groups')
             <section class="card">
                 <div class="section-head"><div><h2>Курс и групи</h2><p>Курсът може да е без отделни групи; за общи лекции избирайте курсове от различни планове.</p></div><span class="pill">{{ $groups->count() }}</span></div>
                 <form class="forms" method="POST" action="{{ route('catalog.groups.store') }}">
                     @csrf
                     <label class="span">Специалност<select name="specialty_id" required>@foreach($specialties as $specialty)<option value="{{ $specialty->id }}">{{ $specialty->name }}</option>@endforeach</select></label>
                     <label class="span">Версия на учебния план<select name="curriculum_version_id"><option value="">Без учебен план (напр. магистри)</option>@foreach($curriculumVersions as $version)<option value="{{ $version->id }}">{{ $version->specialty->name }} · {{ $version->name }}</option>@endforeach</select></label>
-                    <label>Курс<input name="course_year" type="number" min="1" max="6" value="1" required></label>
+                    <label>Курс<input name="course_year" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="6" value="1" required></label>
                     <label>Група <span class="help">(попълнете само при разделяне на групи)</span><input name="group_name" placeholder="А"></label>
-                    <label class="span">Брой студенти<input name="student_count" type="number" min="1" value="20" required></label>
+                    <label class="span">Брой студенти<input name="student_count" type="text" inputmode="numeric" pattern="[0-9]*" min="1" value="20" required></label>
                     <button class="button primary span" type="submit">Добави група</button>
                 </form>
                 <div class="group-bulk-tools">
@@ -305,7 +330,7 @@
                                             </select>
                                         </label>
                                         <label>Група <span class="help">(по избор)</span><input name="group_name" value="{{ $group->group_name }}"></label>
-                                        <label>Студенти<input name="student_count" type="number" min="1" max="500" value="{{ $group->student_count }}" required></label>
+                                        <label>Студенти<input name="student_count" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="500" value="{{ $group->student_count }}" required></label>
                                         <button class="button" type="submit">Запази</button>
                                     </form>
                                     <form method="POST" action="{{ route('catalog.groups.destroy', $group) }}" onsubmit="return confirm('Изтриването ще премахне занятията и историята на този курс/група. Продължаване?')">
@@ -322,13 +347,13 @@
             </section>
             @endif
 
-            @if($activeTab === 'organization')
+            @if($activeTab === 'flows')
             <section class="card">
-                <div class="section-head"><div><h2>Потоци по дисциплина</h2><p>Една обща лекционна дисциплина за курсове от различни специалности и учебни планове; часът се споделя при генериране.</p></div><span class="pill">{{ $studentFlows->count() }}</span></div>
+                <div class="section-head"><div><h2>Потоци по дисциплина</h2><p>Изберете дали потокът обединява лекции, упражнения или и двата вида занятия.</p></div><span class="pill">{{ $studentFlows->count() }}</span></div>
                 <form class="forms" id="student-flow-create-form" method="POST" action="{{ route('catalog.student-flows.store') }}">
                     @csrf
                     <label class="span">Име на потока<input name="name" required maxlength="255" placeholder="Попълва се след избор на дисциплина"></label>
-                    <label class="span">Обща лекционна дисциплина
+                    <label class="span">Дисциплина
                         <select name="subject_id" class="flow-subject-select" required>
                             <option value="">Изберете дисциплина</option>
                             @foreach($subjects as $subject)
@@ -336,14 +361,45 @@
                             @endforeach
                         </select>
                     </label>
-                    <label class="span">Групи в потока
-                        <select class="flow-groups-select" name="student_group_ids[]" multiple size="10" required>
+                    <fieldset class="span flow-coverage">
+                        <legend>Занятия в потока</legend>
+                        <label><input type="radio" name="coverage_mode" value="lecture" checked> Само лекции</label>
+                        <label><input type="radio" name="coverage_mode" value="exercise"> Само упражнения</label>
+                        <label><input type="radio" name="coverage_mode" value="both"> Лекции + упражнения (разпределят се в последователни дни)</label>
+                    </fieldset>
+                    <fieldset class="span flow-group-picker">
+                        <legend>Групи в потока</legend>
+                        <label class="flow-group-search">Търсене на група<input type="search" class="flow-group-search-input" placeholder="Специалност, курс или група"></label>
+                        <label class="flow-group-toggle"><input type="checkbox" class="flow-show-all-groups"> Покажи и останалите групи</label>
+                        <div class="flow-groups-select flow-group-options" role="group" aria-label="Групи в потока">
                             @foreach($groups as $group)
-                                <option value="{{ $group->id }}" data-subject-ids="{{ $group->curriculumVersion?->subjects->where('course_year', $group->course_year)->pluck('subject_id')->join(',') }}">{{ $group->specialty->name }} · {{ $group->display_name }}</option>
+                                @php
+                                    $groupCurriculumSubjects = $group->curriculumVersion?->subjects->where('course_year', $group->course_year) ?? collect();
+                                    if ($currentAcademicTerm) {
+                                        $semesterNo = $group->course_year * 2 - ($currentAcademicTerm->semester_type === 'winter' ? 1 : 0);
+                                        $groupCurriculumSubjects = $groupCurriculumSubjects->where('semester_no', $semesterNo)->where('is_selected', true);
+                                    }
+                                    $groupSubjectHours = $groupCurriculumSubjects->mapWithKeys(fn ($curriculumSubject) => [$curriculumSubject->subject_id => $curriculumSubject->hourValues()]);
+                                    $groupAssignments = $currentAcademicTerm
+                                        ? $group->teacherAssignments->where('semester', $currentAcademicTerm->semester_type)
+                                        : $group->teacherAssignments;
+                                    $groupTeachers = $groupAssignments
+                                        ->groupBy('subject_id')
+                                        ->map(fn ($assignments) => $assignments
+                                            ->map(fn ($assignment) => trim(implode(' ', array_filter([$assignment->teacher?->title, $assignment->teacher?->first_name, $assignment->teacher?->last_name]))))
+                                            ->filter()->unique()->values()->join(', '));
+                                @endphp
+                                <label class="flow-group-option" data-subject-ids="{{ $groupCurriculumSubjects->pluck('subject_id')->join(',') }}" data-subject-hours="{{ json_encode($groupSubjectHours) }}" data-teachers="{{ json_encode($groupTeachers) }}">
+                                    <input type="checkbox" name="student_group_ids[]" value="{{ $group->id }}">
+                                    <span class="flow-group-option-content">
+                                        <strong>{{ $group->specialty->name }} · {{ $group->display_name }}</strong>
+                                        <span class="flow-group-details">Изберете дисциплина за хорариум и възлагане.</span>
+                                    </span>
+                                </label>
                             @endforeach
-                        </select>
-                        <span class="help" id="flow-group-suggestion" aria-live="polite">Изберете дисциплина, за да маркирате автоматично групите, които я изучават.</span>
-                    </label>
+                        </div>
+                        <span class="help" id="flow-group-suggestion" aria-live="polite">Изберете дисциплина, за да маркирате групите, които я изучават. Можете да коригирате избора ръчно.</span>
+                    </fieldset>
                     <button class="button primary span" type="submit">Създай поток</button>
                 </form>
                 <div class="list">
@@ -351,6 +407,7 @@
                         <details class="item record-editor">
                             <summary class="record-summary">
                                 <strong>{{ $flow->subject?->name ?? 'Нужно задаване на дисциплина' }} · {{ $flow->name }}</strong>
+                                <span class="muted">{{ collect($flow->coverageTypes())->map(fn ($type) => $type === 'lecture' ? 'Лекции' : 'Упражнения')->join(' и ') }}</span>
                                 <span class="muted">{{ $flow->groups->map(fn ($group) => $group->specialty->name.' · '.$group->display_name)->join(', ') }}</span>
                             </summary>
                             <div class="editor-panel">
@@ -365,13 +422,44 @@
                                             @endforeach
                                         </select>
                                     </label>
-                                    <label class="span">Групи
-                                        <select class="flow-groups-select" name="student_group_ids[]" multiple size="10" required>
+                                    <fieldset class="span flow-coverage">
+                                        <legend>Занятия в потока</legend>
+                                        <label><input type="radio" name="coverage_mode" value="lecture" @checked($flow->coverageTypes() === ['lecture'])> Само лекции</label>
+                                        <label><input type="radio" name="coverage_mode" value="exercise" @checked($flow->coverageTypes() === ['exercise'])> Само упражнения</label>
+                                        <label><input type="radio" name="coverage_mode" value="both" @checked(count($flow->coverageTypes()) === 2)> Лекции + упражнения (разпределят се в последователни дни)</label>
+                                    </fieldset>
+                                    <fieldset class="span flow-group-picker">
+                                        <legend>Групи</legend>
+                                        <label class="flow-group-search">Търсене на група<input type="search" class="flow-group-search-input" placeholder="Специалност, курс или група"></label>
+                                        <label class="flow-group-toggle"><input type="checkbox" class="flow-show-all-groups" checked> Покажи и останалите групи</label>
+                                        <div class="flow-groups-select flow-group-options" role="group" aria-label="Групи в потока">
                                             @foreach($groups as $group)
-                                                <option value="{{ $group->id }}" data-subject-ids="{{ $group->curriculumVersion?->subjects->where('course_year', $group->course_year)->pluck('subject_id')->join(',') }}" @selected($flow->groups->contains('id', $group->id))>{{ $group->specialty->name }} · {{ $group->display_name }}</option>
+                                                @php
+                                                    $groupCurriculumSubjects = $group->curriculumVersion?->subjects->where('course_year', $group->course_year) ?? collect();
+                                                    if ($currentAcademicTerm) {
+                                                        $semesterNo = $group->course_year * 2 - ($currentAcademicTerm->semester_type === 'winter' ? 1 : 0);
+                                                        $groupCurriculumSubjects = $groupCurriculumSubjects->where('semester_no', $semesterNo)->where('is_selected', true);
+                                                    }
+                                                    $groupSubjectHours = $groupCurriculumSubjects->mapWithKeys(fn ($curriculumSubject) => [$curriculumSubject->subject_id => $curriculumSubject->hourValues()]);
+                                                    $groupAssignments = $currentAcademicTerm
+                                                        ? $group->teacherAssignments->where('semester', $currentAcademicTerm->semester_type)
+                                                        : $group->teacherAssignments;
+                                                    $groupTeachers = $groupAssignments
+                                                        ->groupBy('subject_id')
+                                                        ->map(fn ($assignments) => $assignments
+                                                            ->map(fn ($assignment) => trim(implode(' ', array_filter([$assignment->teacher?->title, $assignment->teacher?->first_name, $assignment->teacher?->last_name]))))
+                                                            ->filter()->unique()->values()->join(', '));
+                                                @endphp
+                                                <label class="flow-group-option" data-subject-ids="{{ $groupCurriculumSubjects->pluck('subject_id')->join(',') }}" data-subject-hours="{{ json_encode($groupSubjectHours) }}" data-teachers="{{ json_encode($groupTeachers) }}">
+                                                    <input type="checkbox" name="student_group_ids[]" value="{{ $group->id }}" @checked($flow->groups->contains('id', $group->id))>
+                                                    <span class="flow-group-option-content">
+                                                        <strong>{{ $group->specialty->name }} · {{ $group->display_name }}</strong>
+                                                        <span class="flow-group-details">Изберете дисциплина за хорариум и възлагане.</span>
+                                                    </span>
+                                                </label>
                                             @endforeach
-                                        </select>
-                                    </label>
+                                        </div>
+                                    </fieldset>
                                     <button class="button" type="submit">Запази потока</button>
                                 </form>
                                 <form method="POST" action="{{ route('catalog.student-flows.destroy', $flow) }}" onsubmit="return confirm('Изтриването прекъсва синхронизацията на общата лекция. Продължаване?')">
@@ -559,14 +647,14 @@
             </section>
             @endif
 
-            @if($activeTab === 'organization')
+            @if($activeTab === 'rooms')
             <section class="card">
                 <div class="section-head"><div><h2>Зали и ателиета</h2><p>Типът и капацитетът ограничават автоматичното разпределение</p></div><span class="pill">{{ $rooms->count() }}</span></div>
                 <form class="forms" method="POST" action="{{ route('catalog.rooms.store') }}">
                     @csrf
                     <label>Наименование<input name="name" required></label>
                     <label>Тип<select name="room_type"><option value="lecture">Лекционна</option><option value="atelier">Ателие</option><option value="painting">Живопис</option><option value="graphics">Графика</option><option value="computer">Компютърна</option><option value="studio">Студио</option></select></label>
-                    <label>Капацитет<input name="capacity" type="number" min="1" value="25" required></label>
+                    <label>Капацитет<input name="capacity" type="text" inputmode="numeric" pattern="[0-9]*" min="1" value="25" required></label>
                     <label>Оборудване<input name="equipment" placeholder="проектор, стативи"></label>
                     <label class="span">Недостъпни периоди<input name="unavailable_periods" placeholder="1/2/08:00-10:00;3/7/13:00-15:00"><span class="help">Формат: седмица/ден/начало-край; дните са 1–7 (Понеделник–Неделя).</span></label>
                     <button class="button primary span" type="submit">Добави зала</button>
@@ -586,7 +674,7 @@
                                     @csrf @method('PATCH')
                                     <label>Име<input name="name" value="{{ $room->name }}" required></label>
                                     <label>Тип<select name="room_type">@foreach(['lecture','atelier','computer','painting','graphics','studio'] as $type)<option value="{{ $type }}" @selected($room->room_type === $type)>{{ $type }}</option>@endforeach</select></label>
-                                    <label>Капацитет<input name="capacity" type="number" min="1" max="1000" value="{{ $room->capacity }}" required></label>
+                                    <label>Капацитет<input name="capacity" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="1000" value="{{ $room->capacity }}" required></label>
                                     <label>Оборудване<input name="equipment" value="{{ implode(', ', $room->equipment ?? []) }}"></label>
                                     <label class="span">Недостъпни периоди<input name="unavailable_periods" value="{{ $roomPeriods }}" placeholder="1/2/08:00-10:00;3/7/13:00-15:00"></label>
                                     <label>Активност<select name="is_active"><option value="1" @selected($room->is_active)>Активна</option><option value="0" @selected(!$room->is_active)>Неактивна</option></select></label>
@@ -613,6 +701,19 @@
         .subject-filters { padding-top:12px; border-top:1px solid var(--line); }
         .catalog-list-tools select { width:100%; min-height:36px; border:1px solid var(--line); border-radius:8px; background:#fff; }
         .catalog-item-hidden { display:none !important; }
+        .flow-group-picker { min-width:0; border:0; padding:0; }
+        .flow-group-picker legend { margin-bottom:8px; font-weight:700; }
+        .flow-group-search { display:block; margin-bottom:8px; }
+        .flow-group-search input { width:100%; min-height:36px; }
+        .flow-group-toggle { display:flex; align-items:center; gap:7px; margin:0 0 8px; }
+        .flow-group-toggle input, .flow-group-option input { width:auto; min-height:0; margin:0; }
+        .flow-group-options { display:grid; gap:6px; max-height:340px; overflow:auto; padding:8px; border:1px solid var(--line); border-radius:10px; background:#f8faf9; }
+        .flow-group-option { display:flex; align-items:flex-start; gap:10px; padding:9px 10px; border:1px solid #e4eae6; border-radius:8px; background:#fff; cursor:pointer; }
+        .flow-group-option:hover { border-color:var(--primary); }
+        .flow-group-option-content { display:grid; gap:3px; min-width:0; }
+        .flow-group-option-content strong { font-size:13px; }
+        .flow-group-details { color:var(--muted); font-size:12px; line-height:1.4; }
+        .flow-group-option.flow-group-hidden { display:none; }
         @media(max-width:520px) { .catalog-list-tools { align-items:stretch; flex-direction:column; } }
     </style>
     <script>
@@ -661,40 +762,95 @@
             update();
         });
 
-        const flowCreateForm = document.getElementById('student-flow-create-form');
-        if (flowCreateForm) {
-            const subjectSelect = flowCreateForm.querySelector('.flow-subject-select');
-            const nameInput = flowCreateForm.querySelector('input[name="name"]');
-            const groupsSelect = flowCreateForm.querySelector('.flow-groups-select');
-            const groupSuggestion = document.getElementById('flow-group-suggestion');
-            let manuallyEditedName = false;
+        document.querySelectorAll('.flow-group-picker').forEach((picker) => {
+            const form = picker.closest('form');
+            const subjectSelect = form.querySelector('.flow-subject-select');
+            const searchInput = picker.querySelector('.flow-group-search-input');
+            const showAllInput = picker.querySelector('.flow-show-all-groups');
+            const optionsContainer = picker.querySelector('.flow-group-options');
+            const groupOptions = Array.from(picker.querySelectorAll('.flow-group-option'));
+            const groupSuggestion = form.querySelector('#flow-group-suggestion');
 
-            nameInput.addEventListener('input', () => {
-                manuallyEditedName = true;
-            });
-
-            subjectSelect.addEventListener('change', () => {
-                const subjectOption = subjectSelect.selectedOptions[0];
+            const updateGroupOptions = (autoSelectEligible = false) => {
                 const subjectId = subjectSelect.value;
-                const eligibleGroups = [];
+                const query = searchInput.value.trim().toLocaleLowerCase('bg');
+                let eligibleCount = 0;
 
-                Array.from(groupsSelect.options).forEach((option) => {
+                groupOptions.forEach((option) => {
                     const subjectIds = option.dataset.subjectIds.split(',').filter(Boolean);
                     const isEligible = subjectId !== '' && subjectIds.includes(subjectId);
-                    option.disabled = !isEligible;
-                    option.selected = isEligible;
-                    if (isEligible) eligibleGroups.push(option);
+                    const matchesSearch = option.textContent.toLocaleLowerCase('bg').includes(query);
+
+                    if (isEligible) {
+                        eligibleCount += 1;
+                    }
+                    if (autoSelectEligible) {
+                        option.querySelector('input[type="checkbox"]').checked = isEligible;
+                    }
+
+                    const hoursBySubject = JSON.parse(option.dataset.subjectHours || '{}');
+                    const hours = subjectId !== '' ? hoursBySubject[subjectId] : null;
+                    const teachersBySubject = JSON.parse(option.dataset.teachers || '{}');
+                    const teacherNames = teachersBySubject[subjectId];
+                    const details = [];
+                    if (hours) {
+                        details.push(`План: ${hours.auditorium_hours} ч. (Л ${hours.lecture_hours} · У ${hours.exercise_hours})`);
+                    }
+                    if (teacherNames) {
+                        details.push(`Възлагане: ${teacherNames}`);
+                    }
+                    option.querySelector('.flow-group-details').textContent = details.join(' · ')
+                        || (subjectId ? 'Няма хорариум или възлагане за дисциплината в тази група.' : 'Изберете дисциплина за хорариум и възлагане.');
+                    option.classList.toggle('flow-group-hidden', !matchesSearch || (subjectId !== '' && !showAllInput.checked && !isEligible));
                 });
 
-                if (!manuallyEditedName && subjectOption?.dataset.flowName) {
-                    nameInput.value = subjectOption.dataset.flowName;
-                }
+                groupOptions.sort((first, second) => {
+                    const firstEligible = first.dataset.subjectIds.split(',').includes(subjectId);
+                    const secondEligible = second.dataset.subjectIds.split(',').includes(subjectId);
+                    return Number(secondEligible) - Number(firstEligible);
+                }).forEach((option) => optionsContainer.append(option));
 
-                groupSuggestion.textContent = subjectId === ''
-                    ? 'Изберете дисциплина, за да маркирате автоматично групите, които я изучават.'
-                    : `Маркирани са всички групи с тази дисциплина в плана си (${eligibleGroups.length}).`;
+                if (groupSuggestion) {
+                    groupSuggestion.textContent = subjectId
+                        ? `Намерени са ${eligibleCount} групи, които изучават дисциплината. Можете да коригирате избора ръчно.`
+                        : 'Изберете дисциплина, за да маркирате групите, които я изучават. Можете да коригирате избора ръчно.';
+                }
+            };
+
+            subjectSelect.addEventListener('change', () => {
+                updateGroupOptions(true);
+                if (form.id === 'student-flow-create-form') {
+                    const subjectOption = subjectSelect.selectedOptions[0];
+                    const nameInput = form.querySelector('input[name="name"]');
+                    if (!nameInput.dataset.manuallyEdited && subjectOption?.dataset.flowName) {
+                        nameInput.value = subjectOption.dataset.flowName;
+                    }
+                }
             });
-        }
+            searchInput.addEventListener('input', () => updateGroupOptions());
+            showAllInput.addEventListener('change', () => updateGroupOptions());
+            form.addEventListener('submit', (event) => {
+                const checkedGroup = picker.querySelector('.flow-group-option input:checked');
+                if (!checkedGroup) {
+                    event.preventDefault();
+                    showAllInput.checked = true;
+                    searchInput.value = '';
+                    updateGroupOptions();
+                    const firstCheckbox = picker.querySelector('.flow-group-option input');
+                    firstCheckbox.setCustomValidity('Изберете поне една група.');
+                    firstCheckbox.reportValidity();
+                    firstCheckbox.addEventListener('change', () => firstCheckbox.setCustomValidity(''), { once: true });
+                }
+            });
+
+            if (form.id === 'student-flow-create-form') {
+                const nameInput = form.querySelector('input[name="name"]');
+                nameInput.addEventListener('input', () => {
+                    nameInput.dataset.manuallyEdited = 'true';
+                });
+            }
+            updateGroupOptions();
+        });
     </script>
 </body>
 </html>

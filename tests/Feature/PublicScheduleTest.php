@@ -18,6 +18,37 @@ it('shows a blank public schedule until a specialty and course are selected', fu
         ->assertDontSee('name="semester_type"', false);
 });
 
+it('offers only course years that exist for the selected specialty', function () {
+    $specialty = Specialty::query()->create([
+        'name' => 'Изобразително изкуство',
+        'code' => 'ИИ',
+        'degree' => 'Бакалавър',
+    ]);
+    StudentGroup::query()->create([
+        'specialty_id' => $specialty->id,
+        'curriculum_version_id' => null,
+        'course_year' => 1,
+        'group_name' => null,
+        'student_count' => 20,
+    ]);
+    StudentGroup::query()->create([
+        'specialty_id' => $specialty->id,
+        'curriculum_version_id' => null,
+        'course_year' => 3,
+        'group_name' => null,
+        'student_count' => 20,
+    ]);
+
+    $this->get(route('home', ['specialty_id' => $specialty->id]))
+        ->assertOk()
+        ->assertSee('<option value="1" ', false)
+        ->assertSee('1. курс')
+        ->assertSee('<option value="3" ', false)
+        ->assertSee('3. курс')
+        ->assertDontSee('<option value="6" ', false)
+        ->assertDontSee('6. курс');
+});
+
 it('shows only the current semester by default and offers archives but not planning semesters publicly', function () {
     $specialty = Specialty::query()->create([
         'name' => 'Изобразително изкуство',
@@ -140,6 +171,8 @@ it('shows the latest available term for the selected specialty and course', func
         ->assertSee('Зимен семестър')
         ->assertSee('Седмица 1')
         ->assertSee('Гост-лектор')
+        ->assertSee('2 уч. ч.')
+        ->assertSee('Без зала')
         ->assertSee('Корекция за гост-лектора')
         ->assertDontSee('Пул-блок, който не е за публикуване')
         ->assertSee('Група А')
@@ -166,8 +199,8 @@ it('shows both distinct teachers for a subject in the public schedule', function
         'name' => 'Рисуване',
     ]);
     $teachers = collect([
-        ['first_name' => 'Иван', 'last_name' => 'Иванов'],
-        ['first_name' => 'Мария', 'last_name' => 'Петрова'],
+        ['title' => 'доц.', 'first_name' => 'Иван', 'last_name' => 'Иванов', 'color' => '#BBDDEE'],
+        ['title' => 'гл. ас.', 'first_name' => 'Мария', 'last_name' => 'Петрова', 'color' => '#DDEECC'],
     ])->map(fn (array $name): Teacher => Teacher::query()->create([
         ...$name,
         'max_daily_hours' => 8,
@@ -190,6 +223,18 @@ it('shows both distinct teachers for a subject in the public schedule', function
             'coverage_type' => $index === 0 ? 'lecture' : 'exercise',
         ]);
     }
+    TimetableEntry::query()->create([
+        'group_id' => $group->id,
+        'subject_id' => $subject->id,
+        'teacher_id' => $teachers->first()->id,
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 3,
+        'start_time' => '09:00:00',
+        'end_time' => '12:45:00',
+        'duration_hours' => 4,
+    ]);
 
     $this->get(route('home', [
         'specialty_id' => $specialty->id,
@@ -197,8 +242,11 @@ it('shows both distinct teachers for a subject in the public schedule', function
         'group_id' => $group->id,
     ]))
         ->assertOk()
-        ->assertSee('Лекции: Иван Иванов, Упражнения: Мария Петрова')
-        ->assertDontSee('Лекции: Иван Иванов, Упражнения: Иван Иванов');
+        ->assertSee('Лекции: доц. Иван Иванов')
+        ->assertSee('Упражнения: гл. ас. Мария Петрова')
+        ->assertSee('style="--teacher-color: #BBDDEE; --teacher-color-soft: #BBDDEE1A"', false)
+        ->assertDontSee('Лекции: доц. Иван Иванов, Лекции: доц. Иван Иванов')
+        ->assertDontSee('Иван Иванов, Иван Иванов');
 });
 
 it('uses the saved part of day for public schedule placement after a time edit', function () {
@@ -236,4 +284,58 @@ it('uses the saved part of day for public schedule placement after a time edit',
 
     expect($response->viewData('schedule')[6]['morning'] ?? [])->toBeEmpty()
         ->and($response->viewData('schedule')[6]['afternoon'])->toHaveCount(1);
+});
+
+it('shows all three schedule weeks together and exports the same view as a public PDF', function () {
+    $specialty = Specialty::query()->create([
+        'name' => 'Изобразително изкуство',
+        'code' => 'ИИ',
+        'degree' => 'Бакалавър',
+    ]);
+    $group = StudentGroup::query()->create([
+        'specialty_id' => $specialty->id,
+        'curriculum_version_id' => null,
+        'course_year' => 1,
+        'group_name' => null,
+        'student_count' => 20,
+    ]);
+
+    foreach ([1 => 'Първа седмица', 2 => 'Втора седмица', 3 => 'Трета седмица'] as $week => $name) {
+        TimetableEntry::query()->create([
+            'group_id' => $group->id,
+            'subject_id' => null,
+            'teacher_id' => null,
+            'room_id' => null,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+            'cycle_week' => $week,
+            'weekday_no' => $week,
+            'start_time' => '09:00:00',
+            'end_time' => '10:30:00',
+            'duration_hours' => 2,
+            'custom_subject_name' => $name,
+        ]);
+    }
+
+    $filters = [
+        'specialty_id' => $specialty->id,
+        'course_year' => 1,
+        'week_view' => 'all',
+    ];
+    $this->get(route('home', $filters))
+        ->assertOk()
+        ->assertSee('Всички седмици')
+        ->assertSee('Седмица 1')
+        ->assertSee('Седмица 2')
+        ->assertSee('Седмица 3')
+        ->assertSee('Първа седмица')
+        ->assertSee('Втора седмица')
+        ->assertSee('Трета седмица')
+        ->assertSee('id="print-schedule"', false);
+
+    $pdfResponse = $this->get(route('public-schedule.export-pdf', $filters))
+        ->assertOk()
+        ->assertHeader('content-type', 'application/pdf');
+
+    expect(substr($pdfResponse->getContent(), 0, 4))->toBe('%PDF');
 });

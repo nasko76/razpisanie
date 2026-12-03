@@ -47,6 +47,10 @@ class TeacherDayPreferenceController extends Controller
                         ->with('subject')
                         ->where('teacher_id', $teacher->id)
                         ->where('is_in_pool', false)
+                        ->where(function ($query): void {
+                            $query->whereNull('coverage_type')
+                                ->orWhere('coverage_type', '!=', 'self_study');
+                        })
                         ->where('cycle_week', (int) $cycleWeek)
                         ->where('weekday_no', (int) $weekday)
                         ->get(),
