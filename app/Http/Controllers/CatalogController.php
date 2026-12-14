@@ -48,6 +48,7 @@ class CatalogController extends Controller
             ? $request->query('subject_in_curriculum')
             : '';
         $subjectPlanId = $request->integer('subject_plan_id');
+        $subjectTeacherId = $request->integer('subject_teacher_id');
         $teacherPlanId = $isDepartmentHead ? 0 : $request->integer('teacher_plan_id');
         $teacherDepartmentFilter = $isDepartmentHead
             ? $user->department
@@ -58,8 +59,16 @@ class CatalogController extends Controller
                 'curriculumSubjects.subject',
             ])
             ->withCount('curriculumSubjects');
+        if ($subjectTeacherId > 0) {
+            $subjectsQuery->whereHas('teacherAssignments', fn ($query) => $query->where('teacher_id', $subjectTeacherId));
+        }
         if ($subjectPlanId > 0) {
-            $subjectsQuery->whereHas('curriculumSubjects', fn ($query) => $query->where('curriculum_version_id', $subjectPlanId));
+            $inSelectedPlan = fn ($query) => $query->where('curriculum_version_id', $subjectPlanId);
+            if ($subjectCurriculumFilter === 'not_included') {
+                $subjectsQuery->whereDoesntHave('curriculumSubjects', $inSelectedPlan);
+            } else {
+                $subjectsQuery->whereHas('curriculumSubjects', $inSelectedPlan);
+            }
         } elseif ($subjectCurriculumFilter === 'included') {
             $subjectsQuery->has('curriculumSubjects');
         } elseif ($subjectCurriculumFilter === 'not_included') {
@@ -104,15 +113,16 @@ class CatalogController extends Controller
                 ->orderBy('group_name')
                 ->get(),
             'subjects' => $subjectsQuery->get(),
-            'teachers' => $teachersQuery->get(),
+            'subjectFilterTeachers' => Teacher::orderForSelection(Teacher::query()->get()),
+            'teachers' => Teacher::orderForSelection($teachersQuery->get()),
             'rooms' => Room::query()->orderBy('name')->get(),
             'studentFlows' => StudentFlow::query()
                 ->with([
                     'groups' => fn ($query) => $query
                         ->hideUnnumberedIfSubgroupsExist()
                         ->with('specialty')
-                        ->orderBy(Specialty::query()->select('name')->whereColumn('specialties.id', 'student_groups.specialty_id'))
                         ->orderBy('course_year')
+                        ->orderBy(Specialty::query()->select('name')->whereColumn('specialties.id', 'student_groups.specialty_id'))
                         ->orderBy('group_name'),
                     'subject',
                 ])
@@ -124,6 +134,7 @@ class CatalogController extends Controller
             'subjectSort' => $subjectSort,
             'subjectCurriculumFilter' => $subjectCurriculumFilter,
             'subjectPlanId' => $subjectPlanId,
+            'subjectTeacherId' => $subjectTeacherId,
             'teacherPlanId' => $teacherPlanId,
             'teacherDepartmentFilter' => $teacherDepartmentFilter,
             'teacherDepartments' => Department::query()->orderBy('name')->pluck('name'),
@@ -677,7 +688,9 @@ class CatalogController extends Controller
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:50'],
             'name' => ['required', 'string', 'max:255'],
+            'equivalence_key' => ['nullable', 'string', 'max:255'],
         ]);
+        $data['equivalence_key'] = filled($data['equivalence_key'] ?? null) ? trim($data['equivalence_key']) : null;
 
         Subject::query()->create($data);
 
@@ -689,7 +702,9 @@ class CatalogController extends Controller
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:50'],
             'name' => ['required', 'string', 'max:255'],
+            'equivalence_key' => ['nullable', 'string', 'max:255'],
         ]);
+        $data['equivalence_key'] = filled($data['equivalence_key'] ?? null) ? trim($data['equivalence_key']) : null;
 
         $subject->update($data);
 
@@ -710,7 +725,7 @@ class CatalogController extends Controller
             'last_name' => ['required', 'string', 'max:100'],
             'title' => ['nullable', 'string', 'max:100'],
             'department' => ['nullable', 'string', 'max:255'],
-            'max_daily_hours' => ['required', 'integer', 'between:1,10'],
+            'max_daily_hours' => ['required', 'integer', 'between:1,12'],
             'weekly_workload_hours' => ['required', 'integer', 'between:0,80'],
         ]);
 
@@ -735,7 +750,7 @@ class CatalogController extends Controller
             'title' => ['nullable', 'string', 'max:100'],
             'department' => ['nullable', 'string', 'max:255'],
             'color' => ['sometimes', 'required', 'regex:/^#[A-Fa-f0-9]{6}$/'],
-            'max_daily_hours' => ['required', 'integer', 'between:1,10'],
+            'max_daily_hours' => ['required', 'integer', 'between:1,12'],
             'weekly_workload_hours' => ['required', 'integer', 'between:0,80'],
             'active' => ['required', 'boolean'],
         ]);
@@ -946,7 +961,7 @@ class CatalogController extends Controller
         string $coverageType = 'lecture',
     ): void {
         if (
-            (int) $flow->subject_id !== $subjectId
+            ! $flow->supportsSubject(Subject::query()->find($subjectId))
             || ! $flow->supportsCoverageType($coverageType)
             || ! $flow->groups()
                 ->where('student_groups.curriculum_version_id', $curriculumVersionId)
@@ -964,6 +979,7 @@ class CatalogController extends Controller
      */
     private function assertFlowGroupsOfferSubject(array $groupIds, int $subjectId): void
     {
+        $equivalentSubjectIds = Subject::query()->findOrFail($subjectId)->equivalentIds();
         $groups = StudentGroup::query()
             ->with(['specialty', 'curriculumVersion'])
             ->whereIn('id', $groupIds)
@@ -971,12 +987,12 @@ class CatalogController extends Controller
         $eligibleGroupIds = StudentGroup::query()
             ->whereIn('id', $groupIds)
             ->whereNotNull('curriculum_version_id')
-            ->whereExists(function ($query) use ($subjectId): void {
+            ->whereExists(function ($query) use ($equivalentSubjectIds): void {
                 $query->selectRaw('1')
                     ->from('curriculum_subjects')
                     ->whereColumn('curriculum_subjects.curriculum_version_id', 'student_groups.curriculum_version_id')
                     ->whereColumn('curriculum_subjects.course_year', 'student_groups.course_year')
-                    ->where('curriculum_subjects.subject_id', $subjectId);
+                    ->whereIn('curriculum_subjects.subject_id', $equivalentSubjectIds);
             })
             ->pluck('id')
             ->all();

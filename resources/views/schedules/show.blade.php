@@ -42,7 +42,7 @@
                     <td>{{ $entry->subject?->name ?? $entry->custom_subject_name }}</td>
                     <td>
                         @if($entry->teacher)
-                            {{ trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name) }}
+                            {{ $entry->teacher->scheduleName() }}
                         @else
                             -
                         @endif

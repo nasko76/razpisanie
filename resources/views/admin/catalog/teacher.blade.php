@@ -80,7 +80,7 @@
     @if(session('status'))<div class="notice">{{ session('status') }}</div>@endif
     @if(session('warning'))<div class="warning">{{ session('warning') }}</div>@endif
     @if($errors->any())
-        <div class="notice form-errors">Проверете въведените данни: {{ $errors->first() }}</div>
+        <div class="notice form-errors" data-editor-error-source>Проверете въведените данни: {{ $errors->first() }}</div>
     @endif
 
     <section class="heading">
@@ -105,59 +105,87 @@
         @if($isDepartmentHead)
             <div class="card-body">{{ $teacher->title }} {{ $teacher->first_name }} {{ $teacher->last_name }} · {{ $teacher->department }}</div>
         @else
-            <form class="card-body edit-form" method="POST" action="{{ route('catalog.teachers.update', $teacher) }}">
-                @csrf @method('PATCH')
-                <label>Име<input name="first_name" value="{{ $teacher->first_name }}" required maxlength="100"></label>
-                <label>Фамилия<input name="last_name" value="{{ $teacher->last_name }}" required maxlength="100"></label>
-                <label class="span">Академична длъжност<input name="title" value="{{ $teacher->title }}" maxlength="100"></label>
-                <label class="span">Катедра<input name="department" value="{{ $teacher->department }}" maxlength="255"></label>
-                <label>Цвят на разписанието<input name="color" type="color" value="{{ $teacher->color }}" required><span class="muted color-help">Цветът се показва като ивица в блоковете, водещ е лекторът.</span></label>
-                <label>Максимум часове на ден<input name="max_daily_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="10" value="{{ min(10, $teacher->max_daily_hours) }}" required></label>
-                <label>Натовареност на седмица<input name="weekly_workload_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="80" value="{{ $teacher->weekly_workload_hours }}" required></label>
-                <label>Статус<select name="active"><option value="1" @selected($teacher->active)>Активен</option><option value="0" @selected(!$teacher->active)>Неактивен</option></select></label>
-                <button class="button primary" type="submit">Запази данните</button>
-            </form>
-            <form class="card-body" method="POST" action="{{ route('catalog.teachers.destroy', $teacher) }}" onsubmit="return confirm('Преподавателят ще бъде премахнат от обезпечеността; часовете в разписанията ще останат без преподавател. Продължаване?')">
-                @csrf @method('DELETE')
-                <button class="button danger" type="submit">Изтрий преподавателя</button>
-            </form>
+            <div class="card-body record-actions">
+                <button class="button" type="button" data-editor-open="teacher-profile-editor">Редакция на данните</button>
+                <button class="button danger" type="button" data-editor-open="teacher-delete-editor">Изтрий преподавателя</button>
+            </div>
+            <dialog id="teacher-profile-editor" class="ui-editor-dialog" aria-label="Редакция на данните на преподавателя" @if($errors->any() && old('editor_id') === 'teacher-profile') data-reopen-editor @endif>
+                <header class="ui-editor-dialog__header"><strong>Основни данни · {{ $teacher->first_name }} {{ $teacher->last_name }}</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                <div class="ui-editor-dialog__body">
+                    <form class="edit-form" method="POST" action="{{ route('catalog.teachers.update', $teacher) }}">
+                        @csrf @method('PATCH')
+                        <input type="hidden" name="editor_id" value="teacher-profile">
+                        <label>Име<input name="first_name" value="{{ old('first_name', $teacher->first_name) }}" required maxlength="100"></label>
+                        <label>Фамилия<input name="last_name" value="{{ old('last_name', $teacher->last_name) }}" required maxlength="100"></label>
+                        <label class="span">Академична длъжност<input name="title" value="{{ old('title', $teacher->title) }}" maxlength="100"></label>
+                        <label class="span">Катедра<input name="department" value="{{ old('department', $teacher->department) }}" maxlength="255"></label>
+                        <label>Цвят на разписанието<input name="color" type="color" value="{{ old('color', $teacher->color) }}" required><span class="muted color-help">Цветът се показва като ивица в блоковете, водещ е лекторът.</span></label>
+                        <label>Предпочитан максимум за автоматично разпределяне<input name="max_daily_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="12" value="{{ old('max_daily_hours', min(12, $teacher->max_daily_hours)) }}" required></label>
+                        <label>Натовареност на седмица<input name="weekly_workload_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="80" value="{{ old('weekly_workload_hours', $teacher->weekly_workload_hours) }}" required></label>
+                        <label>Статус<select name="active"><option value="1" @selected((string) old('active', (int) $teacher->active) === '1')>Активен</option><option value="0" @selected((string) old('active', (int) $teacher->active) === '0')>Неактивен</option></select></label>
+                        <button class="button primary" type="submit">Запази данните</button>
+                    </form>
+                </div>
+            </dialog>
+            <dialog id="teacher-delete-editor" class="ui-editor-dialog" aria-label="Изтриване на преподавателя">
+                <header class="ui-editor-dialog__header"><strong>Изтриване на преподавателя</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                <div class="ui-editor-dialog__body">
+                    <p>Преподавателят ще бъде премахнат от обезпечеността; часовете в разписанията ще останат без преподавател.</p>
+                    <form method="POST" action="{{ route('catalog.teachers.destroy', $teacher) }}">
+                        @csrf @method('DELETE')
+                        <button class="button danger" type="submit">Потвърди изтриването</button>
+                    </form>
+                </div>
+            </dialog>
         @endif
     </section>
 
     <section class="card" id="teacher-availability">
         <header class="card-head">
-            <h2>Предпочитани дни за провеждане на занятия</h2>
-            <p class="muted">Настройте отделно за всяка седмица от триседмичния цикъл.</p>
+            <div class="row">
+                <div><h2>Предпочитани дни за провеждане на занятия</h2><p class="muted">Настройте отделно за всяка седмица от триседмичния цикъл.</p></div>
+                @unless($isDepartmentHead)
+                    <button class="button" type="button" data-editor-open="teacher-preferences-editor">Редакция</button>
+                @endunless
+            </div>
         </header>
-        <form class="card-body" method="POST" action="{{ route('catalog.teachers.preferred-days', $teacher) }}">
-            @csrf @method('PUT')
-            @foreach([1, 2, 3] as $cycleWeek)
-                <fieldset class="week-grid">
-                    <legend>Седмица {{ $cycleWeek }}</legend>
-                    <div class="days">
-                        @foreach($days as $weekday => $day)
-                            @php
-                                $current = $dayPreferences->get($cycleWeek)?->get($weekday) ?? 'neutral';
-                            @endphp
-                            <fieldset class="day">
-                                <legend class="day-name">{{ $day }}</legend>
-                                @foreach(['preferred' => 'Предпочитам', 'neutral' => 'Без предпоч.', 'unavailable' => 'Не'] as $state => $label)
-                                    <label class="state {{ $state }}">
-                                        <input type="radio" name="preferences[{{ $cycleWeek }}][{{ $weekday }}]" value="{{ $state }}" @checked($current === $state)>
-                                        <span>{{ $label }}</span>
-                                    </label>
-                                @endforeach
+        @unless($isDepartmentHead)
+            <dialog id="teacher-preferences-editor" class="ui-editor-dialog" aria-label="Редакция на предпочитаните дни" @if($errors->any() && old('editor_id') === 'teacher-preferences') data-reopen-editor @endif>
+                <header class="ui-editor-dialog__header"><strong>Предпочитани дни · {{ $teacher->first_name }} {{ $teacher->last_name }}</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                <div class="ui-editor-dialog__body">
+                    <form method="POST" action="{{ route('catalog.teachers.preferred-days', $teacher) }}">
+                        @csrf @method('PUT')
+                        <input type="hidden" name="editor_id" value="teacher-preferences">
+                        @foreach([1, 2, 3] as $cycleWeek)
+                            <fieldset class="week-grid">
+                                <legend>Седмица {{ $cycleWeek }}</legend>
+                                <div class="days">
+                                    @foreach($days as $weekday => $day)
+                                        @php
+                                            $current = $dayPreferences->get($cycleWeek)?->get($weekday) ?? 'neutral';
+                                        @endphp
+                                        <fieldset class="day">
+                                            <legend class="day-name">{{ $day }}</legend>
+                                            @foreach(['preferred' => 'Предпочитам', 'neutral' => 'Без предпоч.', 'unavailable' => 'Не'] as $state => $label)
+                                                <label class="state {{ $state }}">
+                                                    <input type="radio" name="preferences[{{ $cycleWeek }}][{{ $weekday }}]" value="{{ $state }}" @checked($current === $state)>
+                                                    <span>{{ $label }}</span>
+                                                </label>
+                                            @endforeach
+                                        </fieldset>
+                                    @endforeach
+                                </div>
                             </fieldset>
                         @endforeach
-                    </div>
-                </fieldset>
-            @endforeach
-            <div class="preference-tools">
-                <button class="button" type="button" id="copy-week-one">Копирай седмица 1 към седмици 2 и 3</button>
-                <span class="preference-help">Всички дни са достъпни по подразбиране. „Без предпочитание“ не ограничава планирането.</span>
-                <button class="button primary" type="submit">Запази предпочитанията</button>
-            </div>
-        </form>
+                        <div class="preference-tools">
+                            <button class="button" type="button" id="copy-week-one">Копирай седмица 1 към седмици 2 и 3</button>
+                            <span class="preference-help">Всички дни са достъпни по подразбиране. „Без предпочитание“ не ограничава планирането.</span>
+                            <button class="button primary" type="submit">Запази предпочитанията</button>
+                        </div>
+                    </form>
+                </div>
+            </dialog>
+        @endunless
         <div class="card-body" style="padding-top:0">
             <h2 id="teacher-workload">Поставени часове по разписания</h2>
             <p class="muted">
@@ -263,49 +291,65 @@
     </section>
 
     <section class="card" id="teacher-absences">
-        <details>
-            <summary style="padding:17px 19px;font-size:16px">Отсъствия по дати · допълнителни настройки</summary>
-            <header class="card-head">
-                <p class="muted">Посочете диапазон за събития, пътувания или други периоди на недостъпност.</p>
-            </header>
-            <div class="card-body">
+        <header class="card-head">
+            <div class="row">
+                <div><h2>Отсъствия по дати · допълнителни настройки</h2><p class="muted">Събития, пътувания или други периоди на недостъпност.</p></div>
                 @unless($isDepartmentHead)
+                    <button class="button" type="button" data-editor-open="teacher-absence-editor">Добави отсъствие</button>
+                @endunless
+            </div>
+        </header>
+        @unless($isDepartmentHead)
+            <dialog id="teacher-absence-editor" class="ui-editor-dialog" aria-label="Добавяне на отсъствие" @if($errors->any() && old('editor_id') === 'teacher-absence') data-reopen-editor @endif>
+                <header class="ui-editor-dialog__header"><strong>Добавяне на отсъствие</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                <div class="ui-editor-dialog__body">
+                    <p class="muted">Посочете диапазон за събития, пътувания или други периоди на недостъпност.</p>
                     <form class="edit-form" method="POST" action="{{ route('catalog.teachers.absences.store', $teacher) }}">
                         @csrf
-                        <label>От дата<input type="date" name="starts_on" required></label>
-                        <label>От час<input type="time" name="starts_time" required></label>
-                        <label>До дата<input type="date" name="ends_on" required></label>
-                        <label>До час<input type="time" name="ends_time" required></label>
-                        <label class="span">Причина<input name="reason" maxlength="255" placeholder="Еразъм, пътуване"></label>
+                        <input type="hidden" name="editor_id" value="teacher-absence">
+                        <label>От дата<input type="date" name="starts_on" value="{{ old('starts_on') }}" required></label>
+                        <label>От час<input type="time" lang="en-GB" name="starts_time" value="{{ old('starts_time') }}" required></label>
+                        <label>До дата<input type="date" name="ends_on" value="{{ old('ends_on') }}" required></label>
+                        <label>До час<input type="time" lang="en-GB" name="ends_time" value="{{ old('ends_time') }}" required></label>
+                        <label class="span">Причина<input name="reason" value="{{ old('reason') }}" maxlength="255" placeholder="Еразъм, пътуване"></label>
                         <button class="button primary" type="submit">Добави отсъствие</button>
                     </form>
-                @endunless
-                @forelse($teacher->absences as $absence)
-                    @if($isDepartmentHead)
-                        <p class="muted">{{ $absence->starts_at->format('d.m.Y H:i') }}–{{ $absence->ends_at->format('d.m.Y H:i') }} · {{ $absence->reason }}</p>
-                    @else
-                        <form method="POST" action="{{ route('catalog.teachers.absences.destroy', [$teacher, $absence]) }}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px">
-                            @csrf @method('DELETE')
-                            <span class="muted">{{ $absence->starts_at->format('d.m.Y H:i') }}–{{ $absence->ends_at->format('d.m.Y H:i') }} · {{ $absence->reason }}</span>
-                            <button class="button danger" type="submit">Премахни</button>
-                        </form>
-                    @endif
-                @empty
-                    <p class="empty">Няма добавени отсъствия.</p>
-                @endforelse
-            </div>
-        </details>
+                </div>
+            </dialog>
+        @endunless
+        <div class="card-body">
+            @forelse($teacher->absences as $absence)
+                @if($isDepartmentHead)
+                    <p class="muted">{{ $absence->starts_at->format('d.m.Y H:i') }}–{{ $absence->ends_at->format('d.m.Y H:i') }} · {{ $absence->reason }}</p>
+                @else
+                    <form method="POST" action="{{ route('catalog.teachers.absences.destroy', [$teacher, $absence]) }}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
+                        @csrf @method('DELETE')
+                        <span class="muted">{{ $absence->starts_at->format('d.m.Y H:i') }}–{{ $absence->ends_at->format('d.m.Y H:i') }} · {{ $absence->reason }}</span>
+                        <button class="button danger" type="submit">Премахни</button>
+                    </form>
+                @endif
+            @empty
+                <p class="empty">Няма добавени отсъствия.</p>
+            @endforelse
+        </div>
     </section>
 
     <section class="card" id="teacher-assignments">
         <header class="card-head">
-            <h2>Преподавателска обезпеченост</h2>
-            <p class="muted">Дисциплини от всички специалности, курсове и версии на планове.</p>
+            <div class="row">
+                <div><h2>Преподавателска обезпеченост</h2><p class="muted">Дисциплини от всички специалности, курсове и версии на планове.</p></div>
+                @unless($isDepartmentHead)
+                    <button class="button" type="button" data-editor-open="teacher-assignment-editor">Добави възлагане</button>
+                @endunless
+            </div>
         </header>
-        <div class="card-body">
-            @unless($isDepartmentHead)
-            <form class="assign-form" method="POST" action="{{ route('catalog.teacher-assignments.store') }}" id="teacher-assignment-form">
+        @unless($isDepartmentHead)
+            <dialog id="teacher-assignment-editor" class="ui-editor-dialog" aria-label="Добавяне на преподавателска обезпеченост" @if($errors->any() && old('editor_id') === 'teacher-assignment') data-reopen-editor @endif>
+                <header class="ui-editor-dialog__header"><strong>Добавяне на възлагане</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                <div class="ui-editor-dialog__body">
+                <form class="assign-form" method="POST" action="{{ route('catalog.teacher-assignments.store') }}" id="teacher-assignment-form">
                 @csrf
+                <input type="hidden" name="editor_id" value="teacher-assignment">
                 <input type="hidden" name="teacher_id" value="{{ $teacher->id }}">
                 <input type="hidden" name="subject_id">
                 <input type="hidden" name="curriculum_version_id">
@@ -337,11 +381,12 @@
                     </select>
                 </label>
                 <button class="button primary" type="submit">Добави дисциплина</button>
-            </form>
-            @else
-                <p class="muted">Обезпечеността се редактира от администратора.</p>
-            @endunless
-        </div>
+                </form>
+                </div>
+            </dialog>
+        @else
+            <div class="card-body"><p class="muted">Обезпечеността се редактира от администратора.</p></div>
+        @endunless
         <div class="table-wrap">
             <table>
                 <thead><tr><th>Дисциплина</th><th>Специалност и план</th><th>Курс / семестър</th><th>Покритие / поток</th><th></th></tr></thead>

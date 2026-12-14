@@ -59,16 +59,10 @@
         summary { display:inline-flex; min-height:34px; align-items:center; width:max-content; padding:0 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--green); font-size:11px; font-weight:700; cursor:pointer; }
         summary::-webkit-details-marker { display:none; }
         details[open]>summary { margin-bottom:8px; border-color:#b9d8c6; background:#f6fbf7; }
-        .record-editor { margin:0; }
-        .record-editor>.record-summary { display:block; width:100%; min-height:0; padding:12px; border:0; border-radius:inherit; background:transparent; color:inherit; font-size:inherit; }
-        .record-editor[open]>.record-summary { margin:0; border:0; background:#f6fbf7; }
-        .record-editor>.record-summary:hover { background:#f6f9f6; }
-        .record-editor>.record-summary:focus-visible { outline:2px solid var(--green); outline-offset:-2px; }
-        .record-editor>.record-summary::after { content:""; float:right; width:8px; height:8px; margin:4px 3px 0 12px; border-right:1.5px solid var(--muted); border-bottom:1.5px solid var(--muted); transform:rotate(45deg); transition:transform .15s ease; }
-        .record-editor[open]>.record-summary::after { transform:rotate(225deg); }
-        .record-editor>.record-summary .row-head { margin:0; }
-        .record-editor>.record-summary>.muted { display:block; margin-top:4px; }
-        .record-editor>.editor-panel { padding:10px 12px 12px; border-top:1px solid var(--line); }
+        .editor-record { margin:0; }
+        .editor-record>.record-summary { display:grid; gap:5px; padding:12px; }
+        .editor-record>.record-summary .row-head { margin:0; }
+        .editor-record>.record-summary>.muted { display:block; }
         .group-bulk-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 18px; border-bottom:1px solid var(--line); background:#fbfcfb; }
         .group-bulk-tools form { margin:0; }
         .group-select { display:flex; align-items:center; gap:8px; padding:8px 12px; }
@@ -118,7 +112,7 @@
             <div class="notice">{{ session('status') }}</div>
         @endif
         @if($errors->any())
-            <div class="notice errors">
+            <div class="notice errors" data-editor-error-source>
                 Проверете въведените данни:
                 <ul>@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul>
             </div>
@@ -235,25 +229,31 @@
                 </form>
                 <div class="list three-columns">
                     @forelse($specialties as $specialty)
-                        <details class="item record-editor">
-                            <summary class="record-summary">
+                        <article class="item editor-record">
+                            <div class="record-summary">
                                 <span class="row-head"><strong>{{ $specialty->name }}</strong><span class="muted">{{ $specialty->code }} · {{ $specialty->degree }}</span></span>
                                 <span class="muted">{{ $specialty->curriculum_versions_count }} версии на учебен план</span>
-                            </summary>
-                            <div class="editor-panel">
+                                <button class="button" type="button" data-editor-open="specialty-editor-{{ $specialty->id }}">Редакция</button>
+                            </div>
+                            <dialog id="specialty-editor-{{ $specialty->id }}" class="ui-editor-dialog" aria-label="Редакция на {{ $specialty->name }}" @if($errors->any() && old('editor_id') === 'specialty-'.$specialty->id) data-reopen-editor @endif>
+                                <header class="ui-editor-dialog__header"><strong>{{ $specialty->name }} · редакция</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                                <div class="ui-editor-dialog__body">
                                 <form class="edit-form" method="POST" action="{{ route('catalog.specialties.update', $specialty) }}">
                                     @csrf @method('PATCH')
-                                    <label>Наименование<input name="name" value="{{ $specialty->name }}" required></label>
-                                    <label>Код<input name="code" value="{{ $specialty->code }}"></label>
-                                    <label>ОКС<input name="degree" value="{{ $specialty->degree }}"></label>
+                                    <input type="hidden" name="editor_id" value="specialty-{{ $specialty->id }}">
+                                    <label>Наименование<input name="name" value="{{ old('name', $specialty->name) }}" required></label>
+                                    <label>Код<input name="code" value="{{ old('code', $specialty->code) }}"></label>
+                                    <label>ОКС<input name="degree" value="{{ old('degree', $specialty->degree) }}"></label>
                                     <button class="button" type="submit">Запази</button>
                                 </form>
                                 <form method="POST" action="{{ route('catalog.specialties.destroy', $specialty) }}" onsubmit="return confirm('Изтриването ще премахне специалността, плановете и групите към нея. Продължаване?')">
                                     @csrf @method('DELETE')
-                                    <button class="button" type="submit" style="color:#a83232">Изтрий специалността</button>
+                                    <input type="hidden" name="editor_id" value="specialty-{{ $specialty->id }}">
+                                    <button class="button ui-editor-dialog__danger" type="submit">Изтрий специалността</button>
                                 </form>
-                            </div>
-                        </details>
+                                </div>
+                            </dialog>
+                        </article>
                     @empty
                         <div class="empty">Няма добавени специалности.</div>
                     @endforelse
@@ -313,32 +313,36 @@
                     @forelse($groups as $group)
                         <div class="item group-item">
                             <label class="group-select"><input class="group-select-checkbox" type="checkbox" name="group_ids[]" value="{{ $group->id }}" form="bulk-delete-groups"><span>Избери</span></label>
-                            <details class="record-editor">
-                                <summary class="record-summary">
+                            <div class="record-summary">
                                     <span class="row-head"><strong>{{ $group->specialty->name }} · {{ $group->display_name }}</strong><span class="muted">{{ $group->student_count }} студенти</span></span>
                                     <span class="muted">План: {{ $group->curriculumVersion?->name ?? 'Няма зададен' }}</span>
-                                </summary>
-                                <div class="editor-panel">
+                                    <button class="button" type="button" data-editor-open="group-editor-{{ $group->id }}">Редакция</button>
+                            </div>
+                            <dialog id="group-editor-{{ $group->id }}" class="ui-editor-dialog" aria-label="Редакция на {{ $group->specialty->name }} · {{ $group->display_name }}" @if($errors->any() && old('editor_id') === 'group-'.$group->id) data-reopen-editor @endif>
+                                <header class="ui-editor-dialog__header"><strong>{{ $group->specialty->name }} · {{ $group->display_name }}</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                                <div class="ui-editor-dialog__body">
                                     <form class="edit-form" method="POST" action="{{ route('catalog.groups.update', $group) }}">
                                         @csrf @method('PATCH')
+                                        <input type="hidden" name="editor_id" value="group-{{ $group->id }}">
                                         <label class="span">Версия на учебния план
                                             <select name="curriculum_version_id">
                                                 <option value="">Без учебен план</option>
                                                 @foreach($curriculumVersions->where('specialty_id', $group->specialty_id) as $version)
-                                                    <option value="{{ $version->id }}" @selected($group->curriculum_version_id === $version->id)>{{ $version->name }} · {{ $version->version_year }}</option>
+                                                    <option value="{{ $version->id }}" @selected((string) old('curriculum_version_id', $group->curriculum_version_id) === (string) $version->id)>{{ $version->name }} · {{ $version->version_year }}</option>
                                                 @endforeach
                                             </select>
                                         </label>
-                                        <label>Група <span class="help">(по избор)</span><input name="group_name" value="{{ $group->group_name }}"></label>
-                                        <label>Студенти<input name="student_count" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="500" value="{{ $group->student_count }}" required></label>
+                                        <label>Група <span class="help">(по избор)</span><input name="group_name" value="{{ old('group_name', $group->group_name) }}"></label>
+                                        <label>Студенти<input name="student_count" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="500" value="{{ old('student_count', $group->student_count) }}" required></label>
                                         <button class="button" type="submit">Запази</button>
                                     </form>
                                     <form method="POST" action="{{ route('catalog.groups.destroy', $group) }}" onsubmit="return confirm('Изтриването ще премахне занятията и историята на този курс/група. Продължаване?')">
                                         @csrf @method('DELETE')
-                                        <button class="button" type="submit" style="color:#a83232">Изтрий курс/група</button>
+                                        <input type="hidden" name="editor_id" value="group-{{ $group->id }}">
+                                        <button class="button ui-editor-dialog__danger" type="submit">Изтрий курс/група</button>
                                     </form>
                                 </div>
-                            </details>
+                            </dialog>
                         </div>
                     @empty
                         <div class="empty">Няма добавени групи.</div>
@@ -348,6 +352,11 @@
             @endif
 
             @if($activeTab === 'flows')
+            @php
+                $flowGroups = $groups->sortBy('course_year');
+                $equivalentSubjectIds = $subjects->groupBy(fn ($subject) => $subject->equivalenceSignature())
+                    ->flatMap(fn ($sameSubjects) => $sameSubjects->mapWithKeys(fn ($subject) => [$subject->id => $sameSubjects->pluck('id')->join(',')]));
+            @endphp
             <section class="card">
                 <div class="section-head"><div><h2>Потоци по дисциплина</h2><p>Изберете дали потокът обединява лекции, упражнения или и двата вида занятия.</p></div><span class="pill">{{ $studentFlows->count() }}</span></div>
                 <form class="forms" id="student-flow-create-form" method="POST" action="{{ route('catalog.student-flows.store') }}">
@@ -357,7 +366,7 @@
                         <select name="subject_id" class="flow-subject-select" required>
                             <option value="">Изберете дисциплина</option>
                             @foreach($subjects as $subject)
-                                <option value="{{ $subject->id }}" data-flow-name="{{ $subject->name }} - поток">{{ $subject->code }} · {{ $subject->name }}</option>
+                                <option value="{{ $subject->id }}" data-equivalent-ids="{{ $equivalentSubjectIds[$subject->id] ?? $subject->id }}" data-flow-name="{{ $subject->name }} - поток">{{ $subject->code }} · {{ $subject->name }}</option>
                             @endforeach
                         </select>
                     </label>
@@ -372,7 +381,7 @@
                         <label class="flow-group-search">Търсене на група<input type="search" class="flow-group-search-input" placeholder="Специалност, курс или група"></label>
                         <label class="flow-group-toggle"><input type="checkbox" class="flow-show-all-groups"> Покажи и останалите групи</label>
                         <div class="flow-groups-select flow-group-options" role="group" aria-label="Групи в потока">
-                            @foreach($groups as $group)
+                            @foreach($flowGroups as $group)
                                 @php
                                     $groupCurriculumSubjects = $group->curriculumVersion?->subjects->where('course_year', $group->course_year) ?? collect();
                                     if ($currentAcademicTerm) {
@@ -389,7 +398,7 @@
                                             ->map(fn ($assignment) => trim(implode(' ', array_filter([$assignment->teacher?->title, $assignment->teacher?->first_name, $assignment->teacher?->last_name]))))
                                             ->filter()->unique()->values()->join(', '));
                                 @endphp
-                                <label class="flow-group-option" data-subject-ids="{{ $groupCurriculumSubjects->pluck('subject_id')->join(',') }}" data-subject-hours="{{ json_encode($groupSubjectHours) }}" data-teachers="{{ json_encode($groupTeachers) }}">
+                                <label class="flow-group-option" data-course-year="{{ $group->course_year }}" data-subject-ids="{{ $groupCurriculumSubjects->pluck('subject_id')->join(',') }}" data-subject-hours="{{ json_encode($groupSubjectHours) }}" data-teachers="{{ json_encode($groupTeachers) }}">
                                     <input type="checkbox" name="student_group_ids[]" value="{{ $group->id }}">
                                     <span class="flow-group-option-content">
                                         <strong>{{ $group->specialty->name }} · {{ $group->display_name }}</strong>
@@ -404,36 +413,40 @@
                 </form>
                 <div class="list">
                     @forelse($studentFlows as $flow)
-                        <details class="item record-editor">
-                            <summary class="record-summary">
-                                <strong>{{ $flow->subject?->name ?? 'Нужно задаване на дисциплина' }} · {{ $flow->name }}</strong>
+                        <article class="item editor-record">
+                            <div class="record-summary">
+                                <strong>{{ $flow->display_name }}</strong>
                                 <span class="muted">{{ collect($flow->coverageTypes())->map(fn ($type) => $type === 'lecture' ? 'Лекции' : 'Упражнения')->join(' и ') }}</span>
-                                <span class="muted">{{ $flow->groups->map(fn ($group) => $group->specialty->name.' · '.$group->display_name)->join(', ') }}</span>
-                            </summary>
-                            <div class="editor-panel">
+                                <span class="muted">{{ $flow->groups->sortBy('course_year')->map(fn ($group) => $group->specialty->name.' · '.$group->display_name)->join(', ') }}</span>
+                                <button class="button" type="button" data-editor-open="flow-editor-{{ $flow->id }}">Редакция</button>
+                            </div>
+                            <dialog id="flow-editor-{{ $flow->id }}" class="ui-editor-dialog" aria-label="Редакция на {{ $flow->display_name }}" @if($errors->any() && old('editor_id') === 'flow-'.$flow->id) data-reopen-editor @endif>
+                                <header class="ui-editor-dialog__header"><strong>{{ $flow->display_name }}</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                                <div class="ui-editor-dialog__body">
                                 <form class="edit-form" method="POST" action="{{ route('catalog.student-flows.update', $flow) }}">
                                     @csrf @method('PATCH')
-                                    <label class="span">Име<input name="name" value="{{ $flow->name }}" required maxlength="255"></label>
+                                    <input type="hidden" name="editor_id" value="flow-{{ $flow->id }}">
+                                    <label class="span">Име<input name="name" value="{{ old('name', $flow->name) }}" required maxlength="255"></label>
                                     <label class="span">Дисциплина
                                         <select name="subject_id" class="flow-subject-select" required>
                                             <option value="">Изберете дисциплина</option>
                                             @foreach($subjects as $subject)
-                                                <option value="{{ $subject->id }}" @selected($flow->subject_id === $subject->id)>{{ $subject->code }} · {{ $subject->name }}</option>
+                                                <option value="{{ $subject->id }}" data-equivalent-ids="{{ $equivalentSubjectIds[$subject->id] ?? $subject->id }}" @selected((int) old('subject_id', $flow->subject_id) === $subject->id)>{{ $subject->code }} · {{ $subject->name }}</option>
                                             @endforeach
                                         </select>
                                     </label>
                                     <fieldset class="span flow-coverage">
                                         <legend>Занятия в потока</legend>
-                                        <label><input type="radio" name="coverage_mode" value="lecture" @checked($flow->coverageTypes() === ['lecture'])> Само лекции</label>
-                                        <label><input type="radio" name="coverage_mode" value="exercise" @checked($flow->coverageTypes() === ['exercise'])> Само упражнения</label>
-                                        <label><input type="radio" name="coverage_mode" value="both" @checked(count($flow->coverageTypes()) === 2)> Лекции + упражнения (разпределят се в последователни дни)</label>
+                                        <label><input type="radio" name="coverage_mode" value="lecture" @checked(old('coverage_mode', count($flow->coverageTypes()) === 2 ? 'both' : ($flow->coverageTypes()[0] ?? 'lecture')) === 'lecture')> Само лекции</label>
+                                        <label><input type="radio" name="coverage_mode" value="exercise" @checked(old('coverage_mode', count($flow->coverageTypes()) === 2 ? 'both' : ($flow->coverageTypes()[0] ?? 'lecture')) === 'exercise')> Само упражнения</label>
+                                        <label><input type="radio" name="coverage_mode" value="both" @checked(old('coverage_mode', count($flow->coverageTypes()) === 2 ? 'both' : ($flow->coverageTypes()[0] ?? 'lecture')) === 'both')> Лекции + упражнения (разпределят се в последователни дни)</label>
                                     </fieldset>
                                     <fieldset class="span flow-group-picker">
                                         <legend>Групи</legend>
                                         <label class="flow-group-search">Търсене на група<input type="search" class="flow-group-search-input" placeholder="Специалност, курс или група"></label>
                                         <label class="flow-group-toggle"><input type="checkbox" class="flow-show-all-groups" checked> Покажи и останалите групи</label>
                                         <div class="flow-groups-select flow-group-options" role="group" aria-label="Групи в потока">
-                                            @foreach($groups as $group)
+                                            @foreach($flowGroups as $group)
                                                 @php
                                                     $groupCurriculumSubjects = $group->curriculumVersion?->subjects->where('course_year', $group->course_year) ?? collect();
                                                     if ($currentAcademicTerm) {
@@ -450,8 +463,8 @@
                                                             ->map(fn ($assignment) => trim(implode(' ', array_filter([$assignment->teacher?->title, $assignment->teacher?->first_name, $assignment->teacher?->last_name]))))
                                                             ->filter()->unique()->values()->join(', '));
                                                 @endphp
-                                                <label class="flow-group-option" data-subject-ids="{{ $groupCurriculumSubjects->pluck('subject_id')->join(',') }}" data-subject-hours="{{ json_encode($groupSubjectHours) }}" data-teachers="{{ json_encode($groupTeachers) }}">
-                                                    <input type="checkbox" name="student_group_ids[]" value="{{ $group->id }}" @checked($flow->groups->contains('id', $group->id))>
+                                                <label class="flow-group-option" data-course-year="{{ $group->course_year }}" data-subject-ids="{{ $groupCurriculumSubjects->pluck('subject_id')->join(',') }}" data-subject-hours="{{ json_encode($groupSubjectHours) }}" data-teachers="{{ json_encode($groupTeachers) }}">
+                                                    <input type="checkbox" name="student_group_ids[]" value="{{ $group->id }}" @checked(in_array($group->id, old('student_group_ids', $flow->groups->pluck('id')->all())))>
                                                     <span class="flow-group-option-content">
                                                         <strong>{{ $group->specialty->name }} · {{ $group->display_name }}</strong>
                                                         <span class="flow-group-details">Изберете дисциплина за хорариум и възлагане.</span>
@@ -460,14 +473,16 @@
                                             @endforeach
                                         </div>
                                     </fieldset>
-                                    <button class="button" type="submit">Запази потока</button>
+                                    <button class="button primary span" type="submit">Запази потока</button>
                                 </form>
                                 <form method="POST" action="{{ route('catalog.student-flows.destroy', $flow) }}" onsubmit="return confirm('Изтриването прекъсва синхронизацията на общата лекция. Продължаване?')">
                                     @csrf @method('DELETE')
-                                    <button class="button" type="submit" style="color:#a83232">Изтрий потока</button>
+                                    <input type="hidden" name="editor_id" value="flow-{{ $flow->id }}">
+                                    <button class="button ui-editor-dialog__danger" type="submit">Изтрий потока</button>
                                 </form>
-                            </div>
-                        </details>
+                                </div>
+                            </dialog>
+                        </article>
                     @empty
                         <div class="empty">Няма добавени потоци.</div>
                     @endforelse
@@ -486,6 +501,21 @@
                 </form>
                 <form class="catalog-list-tools subject-filters" method="GET" action="{{ route('catalog.index') }}">
                     <input type="hidden" name="tab" value="subjects">
+                    <label>Търсене в дисциплините (от 3 букви)
+                        <input type="search" data-subject-search placeholder="Наименование или код" aria-label="Търсене в дисциплините от три букви">
+                    </label>
+                    <label>Преподавател
+                        <select name="subject_teacher_id" onchange="this.form.submit()">
+                            <option value="">Всички преподаватели</option>
+                            @foreach($subjectFilterTeachers->groupBy(fn ($teacher) => filled($teacher->department) ? $teacher->department : 'Катедра не е зададена') as $departmentName => $departmentTeachers)
+                                <optgroup label="{{ $departmentName }}">
+                                    @foreach($departmentTeachers as $filterTeacher)
+                                        <option value="{{ $filterTeacher->id }}" @selected($subjectTeacherId === $filterTeacher->id)>{{ $filterTeacher->title ? $filterTeacher->title.' ' : '' }}{{ $filterTeacher->first_name }} {{ $filterTeacher->last_name }}</option>
+                                    @endforeach
+                                </optgroup>
+                            @endforeach
+                        </select>
+                    </label>
                     <label>Учебен план
                         <select name="subject_plan_id" onchange="this.form.submit()">
                             <option value="">Всички планове</option>
@@ -504,8 +534,8 @@
                     <label>Включване в учебен план
                         <select name="subject_in_curriculum" onchange="this.form.submit()">
                             <option value="" @selected($subjectCurriculumFilter === '')>Всички дисциплини</option>
-                            <option value="included" @selected($subjectCurriculumFilter === 'included')>Включени в план</option>
-                            <option value="not_included" @selected($subjectCurriculumFilter === 'not_included')>Не са включени в план</option>
+                            <option value="included" @selected($subjectCurriculumFilter === 'included')>{{ $subjectPlanId > 0 ? 'Включени в избрания план' : 'Включени в план' }}</option>
+                            <option value="not_included" @selected($subjectCurriculumFilter === 'not_included')>{{ $subjectPlanId > 0 ? 'Не са включени в избрания план' : 'Не са включени в план' }}</option>
                         </select>
                     </label>
                     <noscript><button class="button" type="submit">Приложи</button></noscript>
@@ -522,11 +552,11 @@
                         ->filter()
                         ->values();
                 @endphp
-                <section class="item" aria-labelledby="self-study-report">
-                    <div class="row-head">
+                <details class="item">
+                    <summary class="row-head">
                         <strong id="self-study-report">Справка: самоподготовка по версия на учебния план</strong>
                         <span class="pill">{{ $subjectsWithSelfStudy->count() }}</span>
-                    </div>
+                    </summary>
                     <div class="table-wrap">
                         <table>
                             <thead><tr><th>План / семестър</th><th>Код</th><th>Дисциплина</th><th>Самоподготовка</th></tr></thead>
@@ -544,35 +574,50 @@
                             </tbody>
                         </table>
                     </div>
-                </section>
-                <div class="list three-columns">
+                </details>
+                <div class="list three-columns" data-subject-list>
+                    <datalist id="subject-equivalence-keys">
+                        @foreach($subjects->pluck('equivalence_key')->filter()->unique() as $equivalenceKey)
+                            <option value="{{ $equivalenceKey }}"></option>
+                        @endforeach
+                    </datalist>
                     @forelse($subjects as $subject)
-                        <details class="item record-editor" id="subject-{{ $subject->id }}" @if((int) request('subject_id') === $subject->id) open @endif>
-                            <summary class="record-summary">
+                        <article class="item editor-record" id="subject-{{ $subject->id }}" data-subject-filter="{{ mb_strtolower($subject->name.' '.$subject->code, 'UTF-8') }}">
+                            <div class="record-summary">
                                 <span class="row-head"><strong>{{ $subject->name }}</strong><span class="muted">{{ $subject->code }}</span></span>
-                                @forelse($subject->curriculumSubjects->when($subjectPlanId > 0, fn ($rows) => $rows->where('curriculum_version_id', $subjectPlanId)) as $curriculumSubject)
-                                    <span class="muted">
-                                        {{ $curriculumSubject->curriculumVersion?->specialty?->name }} · {{ $curriculumSubject->curriculumVersion?->name }} · {{ $curriculumSubject->course_year }} курс · семестър {{ $curriculumSubject->semester_no }}
-                                    </span>
-                                @empty
-                                    <span class="muted">Не е включена в учебен план</span>
-                                @endforelse
-                                <span class="muted">{{ $subject->curriculum_subjects_count }} включвания в планове</span>
-                            </summary>
-                            <div class="editor-panel">
+                                <button class="button" type="button" data-editor-open="subject-editor-{{ $subject->id }}">Редакция</button>
+                            </div>
+                            <dialog id="subject-editor-{{ $subject->id }}" class="ui-editor-dialog" aria-label="Редакция на {{ $subject->name }}" @if((int) request('subject_id') === $subject->id || ($errors->any() && old('editor_id') === 'subject-'.$subject->id)) data-reopen-editor @endif>
+                                <header class="ui-editor-dialog__header"><strong>{{ $subject->name }}</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                                <div class="ui-editor-dialog__body">
                                 <form class="edit-form" method="POST" action="{{ route('catalog.subjects.update', $subject) }}">
                                     @csrf @method('PATCH')
+                                    <input type="hidden" name="editor_id" value="subject-{{ $subject->id }}">
                                     <p class="help span">АЗ, лекциите, упражненията, самоподготовката и формата на контрол се редактират във версията на учебния план.</p>
-                                    <label>Код<input name="code" value="{{ $subject->code }}"></label>
-                                    <label>Наименование<input name="name" value="{{ $subject->name }}" required></label>
+                                    <label>Код<input name="code" value="{{ old('code', $subject->code) }}"></label>
+                                    <label>Наименование<input name="name" value="{{ old('name', $subject->name) }}" required></label>
+                                    <label class="span">Еднаква дисциплина (група за поток)<input name="equivalence_key" value="{{ old('equivalence_key', $subject->equivalence_key) }}" maxlength="255" list="subject-equivalence-keys" placeholder="Напр. История на изобразителното изкуство"></label>
+                                    <p class="help span">Дисциплини с еднакво съдържание в този ред могат да влизат в един общ поток, макар да са с различни имена.</p>
                                     <button class="button" type="submit">Запази</button>
                                 </form>
+                                <details class="subject-plan-inclusions">
+                                    <summary>Включвания в планове · {{ $subject->curriculum_subjects_count }}</summary>
+                                    @forelse($subject->curriculumSubjects->when($subjectPlanId > 0, fn ($rows) => $rows->where('curriculum_version_id', $subjectPlanId)) as $curriculumSubject)
+                                        <p class="muted">
+                                            {{ $curriculumSubject->curriculumVersion?->specialty?->name }} · {{ $curriculumSubject->curriculumVersion?->name }} · {{ $curriculumSubject->course_year }} курс · семестър {{ $curriculumSubject->semester_no }}
+                                        </p>
+                                    @empty
+                                        <p class="muted">Не е включена в учебен план</p>
+                                    @endforelse
+                                </details>
                                 <form method="POST" action="{{ route('catalog.subjects.destroy', $subject) }}" onsubmit="return confirm('Изтриването премахва дисциплината от всички учебни планове, потоци и разписания. Продължаване?')">
                                     @csrf @method('DELETE')
-                                    <button class="button" type="submit" style="color:#a83232">Изтрий дисциплината</button>
+                                    <input type="hidden" name="editor_id" value="subject-{{ $subject->id }}">
+                                    <button class="button ui-editor-dialog__danger" type="submit">Изтрий дисциплината</button>
                                 </form>
-                            </div>
-                        </details>
+                                </div>
+                            </dialog>
+                        </article>
                     @empty
                         <div class="empty">Няма добавени дисциплини.</div>
                     @endforelse
@@ -621,23 +666,32 @@
                     @endif
                 </form>
                 @unless($isDepartmentHead)
-                    <details class="item" style="margin:12px 18px">
-                        <summary class="record-summary"><strong>Достъп на ръководители катедри</strong><span class="muted">Назначете акаунт и катедра</span></summary>
-                        <form class="edit-form" method="POST" action="{{ route('catalog.department-head.update') }}" style="padding:14px">
+                    <div class="item" style="margin:12px 18px">
+                        <div class="record-summary">
+                            <strong>Достъп на ръководители катедри</strong>
+                            <span class="muted">Назначете акаунт и катедра</span>
+                            <button class="button" type="button" data-editor-open="department-head-editor">Редакция</button>
+                        </div>
+                        <dialog id="department-head-editor" class="ui-editor-dialog" aria-label="Редакция на достъпа на ръководителите катедри">
+                            <header class="ui-editor-dialog__header"><strong>Достъп на ръководители катедри</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                            <div class="ui-editor-dialog__body">
+                            <form class="edit-form" method="POST" action="{{ route('catalog.department-head.update') }}">
                             @csrf @method('PATCH')
                             <label>Потребител<select name="user_id" required>@foreach($users as $user)<option value="{{ $user->id }}">{{ $user->name }} · {{ $user->email }}{{ $user->hasRole('department_head') ? ' · ръководител' : '' }}</option>@endforeach</select></label>
                             <label>Достъп<select name="is_department_head"><option value="1">Ръководител катедра</option><option value="0">Без роля ръководител</option></select></label>
                             <label class="span">Катедра<select name="department"><option value="">Изберете катедра</option>@foreach($teacherDepartments as $department)<option value="{{ $department }}">{{ $department }}</option>@endforeach</select></label>
                             <button class="button" type="submit">Запази достъпа</button>
-                        </form>
-                    </details>
+                            </form>
+                            </div>
+                        </dialog>
+                    </div>
                 @endunless
                 <div class="list teacher-directory">
                     @forelse($teachers as $teacher)
                         <article class="item">
                             <a class="record-link" href="{{ route('catalog.teachers.show', $teacher) }}">
                                 <span class="row-head"><strong>{{ $teacher->title }} {{ $teacher->first_name }} {{ $teacher->last_name }}</strong><span class="pill {{ $teacher->active ? '' : 'off' }}">{{ $teacher->active ? 'Активен' : 'Неактивен' }}</span></span>
-                                <span class="muted">{{ $teacher->department ?: 'Катедра не е зададена' }} · До {{ $teacher->max_daily_hours }} ч./ден · {{ $teacher->weekly_workload_hours }} ч./седмица · {{ $teacher->assignments_count }} дисциплини</span>
+                                <span class="muted">{{ $teacher->department ?: 'Катедра не е зададена' }} · Предпочитани до {{ $teacher->max_daily_hours }} ч./ден при автоматично разпределяне · {{ $teacher->weekly_workload_hours }} ч./седмица · {{ $teacher->assignments_count }} дисциплини</span>
                             </a>
                         </article>
                     @empty
@@ -664,28 +718,34 @@
                         @php
                             $roomPeriods = collect($room->unavailable_periods ?? [])->map(fn ($period) => $period['cycle_week'].'/'.$period['weekday_no'].'/'.substr($period['start_time'], 0, 5).'-'.substr($period['end_time'], 0, 5))->implode(';');
                         @endphp
-                        <details class="item record-editor">
-                            <summary class="record-summary">
+                        <article class="item editor-record">
+                            <div class="record-summary">
                                 <span class="row-head"><strong>{{ $room->name }}</strong><span class="pill {{ $room->is_active ? '' : 'off' }}">{{ $room->is_active ? 'Активна' : 'Неактивна' }}</span></span>
                                 <span class="muted">{{ $room->room_type }} · {{ $room->capacity }} места · {{ implode(', ', $room->equipment ?? []) }}</span>
-                            </summary>
-                            <div class="editor-panel">
+                                <button class="button" type="button" data-editor-open="room-editor-{{ $room->id }}">Редакция</button>
+                            </div>
+                            <dialog id="room-editor-{{ $room->id }}" class="ui-editor-dialog" aria-label="Редакция на зала {{ $room->name }}" @if($errors->any() && old('editor_id') === 'room-'.$room->id) data-reopen-editor @endif>
+                                <header class="ui-editor-dialog__header"><strong>{{ $room->name }}</strong><button class="button" type="button" data-editor-close>Затвори</button></header>
+                                <div class="ui-editor-dialog__body">
                                 <form class="edit-form" method="POST" action="{{ route('catalog.rooms.update', $room) }}">
                                     @csrf @method('PATCH')
-                                    <label>Име<input name="name" value="{{ $room->name }}" required></label>
-                                    <label>Тип<select name="room_type">@foreach(['lecture','atelier','computer','painting','graphics','studio'] as $type)<option value="{{ $type }}" @selected($room->room_type === $type)>{{ $type }}</option>@endforeach</select></label>
-                                    <label>Капацитет<input name="capacity" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="1000" value="{{ $room->capacity }}" required></label>
-                                    <label>Оборудване<input name="equipment" value="{{ implode(', ', $room->equipment ?? []) }}"></label>
-                                    <label class="span">Недостъпни периоди<input name="unavailable_periods" value="{{ $roomPeriods }}" placeholder="1/2/08:00-10:00;3/7/13:00-15:00"></label>
-                                    <label>Активност<select name="is_active"><option value="1" @selected($room->is_active)>Активна</option><option value="0" @selected(!$room->is_active)>Неактивна</option></select></label>
+                                    <input type="hidden" name="editor_id" value="room-{{ $room->id }}">
+                                    <label>Име<input name="name" value="{{ old('name', $room->name) }}" required></label>
+                                    <label>Тип<select name="room_type">@foreach(['lecture','atelier','computer','painting','graphics','studio'] as $type)<option value="{{ $type }}" @selected(old('room_type', $room->room_type) === $type)>{{ $type }}</option>@endforeach</select></label>
+                                    <label>Капацитет<input name="capacity" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="1000" value="{{ old('capacity', $room->capacity) }}" required></label>
+                                    <label>Оборудване<input name="equipment" value="{{ old('equipment', implode(', ', $room->equipment ?? [])) }}"></label>
+                                    <label class="span">Недостъпни периоди<input name="unavailable_periods" value="{{ old('unavailable_periods', $roomPeriods) }}" placeholder="1/2/08:00-10:00;3/7/13:00-15:00"></label>
+                                    <label>Активност<select name="is_active"><option value="1" @selected((string) old('is_active', (int) $room->is_active) === '1')>Активна</option><option value="0" @selected((string) old('is_active', (int) $room->is_active) === '0')>Неактивна</option></select></label>
                                     <button class="button" type="submit">Запази</button>
                                 </form>
                                 <form method="POST" action="{{ route('catalog.rooms.destroy', $room) }}" onsubmit="return confirm('Изтриването ще премахне залата от всички занятия, които я използват. Продължаване?')">
                                     @csrf @method('DELETE')
-                                    <button class="button" type="submit" style="color:#a83232">Изтрий залата</button>
+                                    <input type="hidden" name="editor_id" value="room-{{ $room->id }}">
+                                    <button class="button ui-editor-dialog__danger" type="submit">Изтрий залата</button>
                                 </form>
-                            </div>
-                        </details>
+                                </div>
+                            </dialog>
+                        </article>
                     @empty
                         <div class="empty">Няма добавени зали.</div>
                     @endforelse
@@ -735,6 +795,9 @@
         }
 
         document.querySelectorAll('.card .list').forEach((list) => {
+            if (list.hasAttribute('data-subject-list')) {
+                return;
+            }
             const items = Array.from(list.querySelectorAll(':scope > .item'));
             if (items.length === 0) {
                 return;
@@ -773,12 +836,13 @@
 
             const updateGroupOptions = (autoSelectEligible = false) => {
                 const subjectId = subjectSelect.value;
+                const equivalentIds = (subjectSelect.selectedOptions[0]?.dataset.equivalentIds || subjectId).split(',').filter(Boolean);
                 const query = searchInput.value.trim().toLocaleLowerCase('bg');
                 let eligibleCount = 0;
 
                 groupOptions.forEach((option) => {
                     const subjectIds = option.dataset.subjectIds.split(',').filter(Boolean);
-                    const isEligible = subjectId !== '' && subjectIds.includes(subjectId);
+                    const isEligible = subjectId !== '' && equivalentIds.some((id) => subjectIds.includes(id));
                     const matchesSearch = option.textContent.toLocaleLowerCase('bg').includes(query);
 
                     if (isEligible) {
@@ -789,9 +853,10 @@
                     }
 
                     const hoursBySubject = JSON.parse(option.dataset.subjectHours || '{}');
-                    const hours = subjectId !== '' ? hoursBySubject[subjectId] : null;
                     const teachersBySubject = JSON.parse(option.dataset.teachers || '{}');
-                    const teacherNames = teachersBySubject[subjectId];
+                    const ownId = equivalentIds.find((id) => hoursBySubject[id] || teachersBySubject[id]);
+                    const hours = ownId ? hoursBySubject[ownId] : null;
+                    const teacherNames = ownId ? teachersBySubject[ownId] : null;
                     const details = [];
                     if (hours) {
                         details.push(`План: ${hours.auditorium_hours} ч. (Л ${hours.lecture_hours} · У ${hours.exercise_hours})`);
@@ -805,9 +870,11 @@
                 });
 
                 groupOptions.sort((first, second) => {
-                    const firstEligible = first.dataset.subjectIds.split(',').includes(subjectId);
-                    const secondEligible = second.dataset.subjectIds.split(',').includes(subjectId);
-                    return Number(secondEligible) - Number(firstEligible);
+                    const equivalentIds = (subjectSelect.selectedOptions[0]?.dataset.equivalentIds || subjectId).split(',');
+                    const firstEligible = first.dataset.subjectIds.split(',').some((id) => equivalentIds.includes(id));
+                    const secondEligible = second.dataset.subjectIds.split(',').some((id) => equivalentIds.includes(id));
+                    return Number(first.dataset.courseYear) - Number(second.dataset.courseYear)
+                        || Number(secondEligible) - Number(firstEligible);
                 }).forEach((option) => optionsContainer.append(option));
 
                 if (groupSuggestion) {

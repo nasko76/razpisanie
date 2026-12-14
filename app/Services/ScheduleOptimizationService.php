@@ -135,7 +135,7 @@ class ScheduleOptimizationService
             }
         }
 
-        $teacher = $candidate->coverage_type === 'self_study'
+        $teacher = ScheduleService::isSelfStudy($candidate->coverage_type)
             ? null
             : $teachers->get($candidate->teacher_id);
         if ($teacher === null) {
@@ -144,12 +144,12 @@ class ScheduleOptimizationService
 
         $teacherEntries = $scheduled->concat($provisional)
             ->where('teacher_id', $candidate->teacher_id)
-            ->filter(fn (TimetableEntry $entry): bool => $entry->coverage_type !== 'self_study')
+            ->filter(fn (TimetableEntry $entry): bool => ! ScheduleService::isSelfStudy($entry->coverage_type))
             ->where('cycle_week', $candidate->cycle_week);
         $daily = $teacherEntries->where('weekday_no', $candidate->weekday_no)->sum('duration_hours');
         $weekly = $teacherEntries->sum('duration_hours');
 
-        return $daily + $candidate->duration_hours <= min(10, (int) $teacher->max_daily_hours)
+        return $daily + $candidate->duration_hours <= min(ScheduleService::TEACHER_DAILY_LIMIT_HOURS, (int) $teacher->max_daily_hours)
             && ((int) $teacher->weekly_workload_hours === 0 || $weekly + $candidate->duration_hours <= $teacher->weekly_workload_hours);
     }
 
@@ -167,8 +167,8 @@ class ScheduleOptimizationService
                     || ($candidate->student_flow_id !== null && $entry->student_flow_id === $candidate->student_flow_id)
                     ? (int) $entry->duration_hours
                     : 0;
-                $teacherLoad = $candidate->coverage_type !== 'self_study'
-                    && $entry->coverage_type !== 'self_study'
+                $teacherLoad = ! ScheduleService::isSelfStudy($candidate->coverage_type)
+                    && ! ScheduleService::isSelfStudy($entry->coverage_type)
                     && $candidate->teacher_id !== null
                     && $entry->teacher_id === $candidate->teacher_id
                     ? (int) $entry->duration_hours
@@ -213,9 +213,14 @@ class ScheduleOptimizationService
                     'is_in_pool' => false,
                     'pool_reason' => null,
                 ]);
-                $conflicts = $this->scheduleService->checkPlacement($entry);
+                $conflicts = array_values(array_filter(
+                    $this->scheduleService->checkPlacement($entry),
+                    fn (array $issue): bool => ($issue['severity'] ?? 'conflict') === 'conflict',
+                ));
                 if ($conflicts !== []) {
-                    throw ValidationException::withMessages(['schedule' => implode(' ', array_column($conflicts, 'message'))]);
+                    throw ValidationException::withMessages([
+                        'schedule' => implode(' ', $this->scheduleService->summarizeBlockConflicts($conflicts)),
+                    ]);
                 }
                 $entry->save();
             }

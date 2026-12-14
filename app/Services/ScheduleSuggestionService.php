@@ -28,7 +28,7 @@ class ScheduleSuggestionService
         [$endHour, $endMinute] = array_map('intval', explode(':', substr($entry->end_time, 0, 5)));
         $lengthMinutes = ($endHour * 60 + $endMinute) - ($startHour * 60 + $startMinute);
         $startTimes = array_unique([$entry->start_time, ...$this->scheduleService->suggestedStartTimes()]);
-        $preferences = $entry->teacher_id && $entry->coverage_type !== 'self_study'
+        $preferences = $entry->teacher_id && ! ScheduleService::isSelfStudy($entry->coverage_type)
             ? TeacherDayPreference::query()->where('teacher_id', $entry->teacher_id)
                 ->where('cycle_week', $entry->cycle_week)->pluck('preference', 'weekday_no')
             : collect();
@@ -57,7 +57,7 @@ class ScheduleSuggestionService
             if (
                 $entry->teacher_id !== null
                 && $scheduledEntry->teacher_id === $entry->teacher_id
-                && $scheduledEntry->coverage_type !== 'self_study'
+                && ! ScheduleService::isSelfStudy($scheduledEntry->coverage_type)
             ) {
                 $teacherHoursByDay[$scheduledEntry->weekday_no] += (int) $scheduledEntry->duration_hours;
             }
@@ -79,7 +79,8 @@ class ScheduleSuggestionService
                     'end_time' => sprintf('%02d:%02d:00', intdiv($endMinutes, 60), $endMinutes % 60),
                     'is_in_pool' => false,
                 ]);
-                if ($this->scheduleService->checkPlacement($candidate) !== []) {
+                if (collect($this->scheduleService->checkPlacement($candidate))
+                    ->contains(fn (array $issue): bool => ($issue['severity'] ?? 'conflict') === 'conflict')) {
                     continue;
                 }
 

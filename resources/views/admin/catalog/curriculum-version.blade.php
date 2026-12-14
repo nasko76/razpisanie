@@ -30,6 +30,7 @@
         .hours { white-space:nowrap; }
         .teacher { display:block; margin:2px 0; }
         .tag { display:inline-block; padding:3px 7px; border-radius:20px; background:#e8f4ed; color:var(--green); font-size:10px; font-weight:700; }
+        .tag--disabled { background:#FCEBE8; color:#9B382C; }
         .empty { color:var(--muted); }
         .button { display:inline-flex; min-height:38px; align-items:center; padding:0 12px; border:1px solid var(--line); border-radius:9px; background:white; font-weight:650; }
         .record-actions { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
@@ -42,11 +43,15 @@
         .row-actions input,.row-actions select { min-width:80px; }
         .subject-filter { padding:14px 19px; border-bottom:1px solid var(--line); background:#fbfcfb; }
         .subject-filter input { max-width:480px; }
-        .subject-edit summary { width:max-content; }
-        .subject-edit[open] { min-width:300px; }
-        .subject-edit[open] .row-actions { margin-top:10px; }
+        .curriculum-subject-editor-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+        .curriculum-subject-editor-form label { margin:0; }
+        .curriculum-subject-editor-form .span { grid-column:1/-1; }
+        .coverage-disclosure { margin-top:12px; padding:10px; border:1px solid var(--line); border-radius:9px; }
+        .coverage-disclosure summary { width:100%; justify-content:space-between; }
+        .coverage-disclosure .teacher { margin-top:8px; }
         @media(max-width:850px) { .forms { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-        @media(max-width:700px) { .heading { align-items:start; flex-direction:column; } .row-actions { grid-template-columns:1fr; min-width:140px; } }
+        @media(max-width:700px) { .heading { align-items:start; flex-direction:column; } }
+        @media(max-width:520px) { .curriculum-subject-editor-form { grid-template-columns:1fr; } .curriculum-subject-editor-form .span { grid-column:auto; } }
     </style>
 </head>
 <body>
@@ -90,21 +95,32 @@
     </section>
 
     @if(session('status'))<div class="status">{{ session('status') }}</div>@endif
-    @if($errors->any())<div class="status">{{ $errors->first() }}</div>@endif
+    @if($errors->any())<div class="status" data-editor-error-source>{{ $errors->first() }}</div>@endif
 
     <section class="card">
         <header class="card-head">
-            <h2>Редакция на версията</h2>
-            <form class="forms" method="POST" action="{{ route('catalog.curriculum-versions.details.update', $curriculumVersion) }}">
-                @csrf @method('PATCH')
-                <label>Наименование<input name="name" value="{{ $curriculumVersion->name }}" required maxlength="255"></label>
-                <label>Година<input name="version_year" type="text" inputmode="numeric" pattern="[0-9]*" min="2000" max="2200" value="{{ $curriculumVersion->version_year }}" required></label>
-                <label>В сила от<input name="active_from" type="date" value="{{ substr((string) $curriculumVersion->active_from, 0, 10) }}"></label>
-                <label>В сила до<input name="active_to" type="date" value="{{ substr((string) $curriculumVersion->active_to, 0, 10) }}"></label>
-                <button class="button span" type="submit">Запази данните на плана</button>
-            </form>
-            <h2>Дисциплини, аудиторна заетост и преподаватели</h2>
+            <div class="row">
+                <h2>Дисциплини, аудиторна заетост и преподаватели</h2>
+                <button class="button" type="button" data-editor-open="curriculum-version-editor">Редакция на версията</button>
+            </div>
         </header>
+        <dialog id="curriculum-version-editor" class="ui-editor-dialog" aria-label="Редакция на версията на учебния план" @if($errors->any() && old('editor_id') === 'curriculum-version') data-reopen-editor @endif>
+            <header class="ui-editor-dialog__header">
+                <strong>Редакция на версията на учебния план</strong>
+                <button class="button" type="button" data-editor-close aria-label="Затвори">Затвори</button>
+            </header>
+            <div class="ui-editor-dialog__body">
+                <form class="forms" method="POST" action="{{ route('catalog.curriculum-versions.details.update', $curriculumVersion) }}">
+                    @csrf @method('PATCH')
+                    <input type="hidden" name="editor_id" value="curriculum-version">
+                    <label>Наименование<input name="name" value="{{ old('name', $curriculumVersion->name) }}" required maxlength="255"></label>
+                    <label>Година<input name="version_year" type="text" inputmode="numeric" pattern="[0-9]*" min="2000" max="2200" value="{{ old('version_year', $curriculumVersion->version_year) }}" required></label>
+                    <label>В сила от<input name="active_from" type="date" value="{{ old('active_from', substr((string) $curriculumVersion->active_from, 0, 10)) }}"></label>
+                    <label>В сила до<input name="active_to" type="date" value="{{ old('active_to', substr((string) $curriculumVersion->active_to, 0, 10)) }}"></label>
+                    <button class="button primary span" type="submit">Запази данните на плана</button>
+                </form>
+            </div>
+        </dialog>
         <form class="forms" method="POST" action="{{ route('catalog.curriculum-subjects.store', $curriculumVersion) }}">
             @csrf
             <label class="span">Добави дисциплина<select name="subject_id" required><option value="">Изберете дисциплина</option>@foreach($subjects as $subject)<option value="{{ $subject->id }}">{{ $subject->code }} · {{ $subject->name }}</option>@endforeach</select></label>
@@ -119,7 +135,7 @@
         </div>
         <div class="table-wrap">
             <table>
-                <thead><tr><th>Курс / семестър</th><th>Дисциплина</th><th>Категория</th><th>Включена</th><th>Аудиторна заетост</th><th>Добавена самоподготовка</th><th>Общо часове</th><th>Форма на контрол</th><th>Преподавателска обезпеченост</th><th>Редакция</th></tr></thead>
+                <thead><tr><th>Курс / семестър</th><th>Дисциплина</th><th>Категория</th><th>Аудиторна заетост</th><th>Добавена самоподготовка</th><th>Общо часове</th><th>Форма на контрол</th><th>Редакция</th></tr></thead>
                 <tbody>
                 @forelse($curriculumSubjects as $curriculumSubject)
                     @php
@@ -151,16 +167,8 @@
                     @endphp
                     <tr class="curriculum-subject-row" data-subject-search="{{ mb_strtolower($curriculumSubject->subject?->name.' '.$curriculumSubject->subject?->code, 'UTF-8') }}">
                         <td>{{ $curriculumSubject->course_year }} курс<br><span class="muted">{{ $curriculumSubject->semester_no }} семестър</span></td>
-                        <td><strong><a href="{{ route('catalog.index', ['tab' => 'subjects', 'subject_id' => $curriculumSubject->subject_id]) }}#subject-{{ $curriculumSubject->subject_id }}">{{ $curriculumSubject->subject?->name }}</a></strong><br><span class="muted">{{ $curriculumSubject->subject?->code }}</span></td>
+                        <td><strong><a href="{{ route('catalog.index', ['tab' => 'subjects', 'subject_id' => $curriculumSubject->subject_id]) }}#subject-{{ $curriculumSubject->subject_id }}">{{ $curriculumSubject->subject?->name }}</a></strong><br><span class="muted">{{ $curriculumSubject->subject?->code }}</span><br><span class="tag {{ $curriculumSubject->is_selected ? '' : 'tag--disabled' }}">{{ $curriculumSubject->is_selected ? 'Включена в графика' : 'Изключена от графика' }}</span></td>
                         <td>{{ $categoryLabels[$curriculumSubject->subject_category] ?? 'Задължителна' }}</td>
-                        <td>
-                            <form method="POST" action="{{ route('catalog.curriculum-subjects.selection.update', $curriculumSubject) }}" class="selection-form">
-                                @csrf @method('PATCH')
-                                <input type="hidden" name="is_selected" value="{{ $curriculumSubject->is_selected ? '0' : '1' }}">
-                                <button class="button" type="submit">{{ $curriculumSubject->is_selected ? 'Изключи' : 'Включи' }}</button>
-                                <span class="muted">{{ $curriculumSubject->is_selected ? 'Включена в графика' : 'Изключена от графика' }}</span>
-                            </form>
-                        </td>
                         <td class="hours">{{ $auditoriumHours }} ч.<br><span class="muted">Л {{ $hourValues['lecture_hours'] }} · У {{ $hourValues['exercise_hours'] }}</span></td>
                         <td>{{ $selfStudyHours }} ч.</td>
                         <td><strong>{{ $auditoriumHours + $selfStudyHours }} ч.</strong></td>
@@ -177,38 +185,56 @@
                         @endif
                         </td>
                         <td>
-                            @forelse($subjectAssignments as $assignment)
-                                <span class="teacher">{{ $assignment->teacher?->title }} {{ $assignment->teacher?->first_name }} {{ $assignment->teacher?->last_name }} <span class="tag">{{ $assignment->coverage_type === 'lecture' ? 'Лекции' : 'Упражнения' }}</span>@if($assignment->studentGroup)<span class="tag">Група {{ $assignment->studentGroup->group_name ?: 'обща' }}</span>@endif @if($assignment->studentFlow)<span class="tag">{{ $assignment->studentFlow->name }}</span>@endif</span>
-                            @empty
-                                <span class="empty">Не е назначен преподавател</span>
-                            @endforelse
-                        </td>
-                        <td>
-                            <details class="subject-edit">
-                                <summary class="button">Редакция</summary>
-                                <div class="row-actions">
-                                    <form method="POST" action="{{ route('catalog.curriculum-subjects.update', $curriculumSubject) }}">
+                            <button class="button" type="button" data-editor-open="curriculum-subject-editor-{{ $curriculumSubject->id }}">Редакция</button>
+                            <dialog id="curriculum-subject-editor-{{ $curriculumSubject->id }}" class="ui-editor-dialog" aria-label="Редакция на {{ $curriculumSubject->subject?->name }}" @if($errors->any() && old('editor_id') === 'curriculum-subject-'.$curriculumSubject->id) data-reopen-editor @endif>
+                                <header class="ui-editor-dialog__header">
+                                    <strong>{{ $curriculumSubject->subject?->name }} · {{ $curriculumSubject->course_year }} курс · семестър {{ $curriculumSubject->semester_no }}</strong>
+                                    <button class="button" type="button" data-editor-close aria-label="Затвори">Затвори</button>
+                                </header>
+                                <div class="ui-editor-dialog__body">
+                                    <section class="item">
+                                        <div class="row">
+                                            <strong>Включване в графика</strong>
+                                            <span class="tag {{ $curriculumSubject->is_selected ? '' : 'tag--disabled' }}">{{ $curriculumSubject->is_selected ? 'Включена' : 'Изключена' }}</span>
+                                        </div>
+                                        <form method="POST" action="{{ route('catalog.curriculum-subjects.selection.update', $curriculumSubject) }}" class="record-actions">
+                                            @csrf @method('PATCH')
+                                            <input type="hidden" name="editor_id" value="curriculum-subject-{{ $curriculumSubject->id }}">
+                                            <input type="hidden" name="is_selected" value="{{ $curriculumSubject->is_selected ? '0' : '1' }}">
+                                            <button class="button {{ $curriculumSubject->is_selected ? '' : 'primary' }}" type="submit">{{ $curriculumSubject->is_selected ? 'Изключи от графика' : 'Включи в графика' }}</button>
+                                        </form>
+                                    </section>
+                                    <form class="curriculum-subject-editor-form" method="POST" action="{{ route('catalog.curriculum-subjects.update', $curriculumSubject) }}">
                                         @csrf @method('PATCH')
-                                        <label>Курс<input name="course_year" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="6" value="{{ $curriculumSubject->course_year }}" required></label>
-                                        <label>Семестър<input name="semester_no" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="12" value="{{ $curriculumSubject->semester_no }}" required></label>
-                                        <label>Категория<select name="subject_category" required>@foreach(['mandatory' => 'Задължителна', 'elective' => 'Избираема', 'optional' => 'Факултативна'] as $value => $label)<option value="{{ $value }}" @selected($curriculumSubject->subject_category === $value)>{{ $label }}</option>@endforeach</select></label>
-                                        <label>АЗ<input name="auditorium_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['auditorium_hours'] }}" required></label>
-                                        <label>Лекции<input name="lecture_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['lecture_hours'] }}" required></label>
-                                        <label>Упражнения<input name="exercise_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['exercise_hours'] }}" required></label>
-                                        <label>Добавена самоподготовка<input name="self_study_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $hourValues['self_study_hours'] }}" required></label>
-                                        <label>Форма на контрол<select name="control_type"><option value="" @selected(!$hourValues['control_type'])>Не е зададена</option><option value="И" @selected($hourValues['control_type'] === 'И')>Изпит (И)</option><option value="ТО" @selected($hourValues['control_type'] === 'ТО')>Текуща оценка (ТО)</option><option value="П" @selected($hourValues['control_type'] === 'П')>Продължаваща дисциплина (П)</option></select></label>
-                                        <button class="button" type="submit">Запази</button>
+                                        <input type="hidden" name="editor_id" value="curriculum-subject-{{ $curriculumSubject->id }}">
+                                        <label>Курс<input name="course_year" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="6" value="{{ old('course_year', $curriculumSubject->course_year) }}" required></label>
+                                        <label>Семестър<input name="semester_no" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="12" value="{{ old('semester_no', $curriculumSubject->semester_no) }}" required></label>
+                                        <label>Категория<select name="subject_category" required>@foreach(['mandatory' => 'Задължителна', 'elective' => 'Избираема', 'optional' => 'Факултативна'] as $value => $label)<option value="{{ $value }}" @selected(old('subject_category', $curriculumSubject->subject_category) === $value)>{{ $label }}</option>@endforeach</select></label>
+                                        <label>АЗ<input name="auditorium_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ old('auditorium_hours', $hourValues['auditorium_hours']) }}" required></label>
+                                        <label>Лекции<input name="lecture_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ old('lecture_hours', $hourValues['lecture_hours']) }}" required></label>
+                                        <label>Упражнения<input name="exercise_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ old('exercise_hours', $hourValues['exercise_hours']) }}" required></label>
+                                        <label>Добавена самоподготовка<input name="self_study_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ old('self_study_hours', $hourValues['self_study_hours']) }}" required></label>
+                                        <label>Форма на контрол<select name="control_type"><option value="" @selected(!old('control_type', $hourValues['control_type']))>Не е зададена</option><option value="И" @selected(old('control_type', $hourValues['control_type']) === 'И')>Изпит (И)</option><option value="ТО" @selected(old('control_type', $hourValues['control_type']) === 'ТО')>Текуща оценка (ТО)</option><option value="П" @selected(old('control_type', $hourValues['control_type']) === 'П')>Продължаваща дисциплина (П)</option></select></label>
+                                        <button class="button primary span" type="submit">Запази промените</button>
                                     </form>
+                                    <details class="coverage-disclosure">
+                                        <summary>Преподавателска обезпеченост · {{ $subjectAssignments->count() }}</summary>
+                                        @forelse($subjectAssignments as $assignment)
+                                            <span class="teacher">{{ $assignment->teacher?->title }} {{ $assignment->teacher?->first_name }} {{ $assignment->teacher?->last_name }} <span class="tag">{{ $assignment->coverage_type === 'lecture' ? 'Лекции' : 'Упражнения' }}</span>@if($assignment->studentGroup)<span class="tag">Група {{ $assignment->studentGroup->group_name ?: 'обща' }}</span>@endif @if($assignment->studentFlow)<span class="tag">{{ $assignment->studentFlow->name }}</span>@endif</span>
+                                        @empty
+                                            <p class="empty">Не е назначен преподавател.</p>
+                                        @endforelse
+                                    </details>
                                     <form method="POST" action="{{ route('catalog.curriculum-subjects.destroy', $curriculumSubject) }}" onsubmit="return confirm('Премахване на дисциплината от плана?')">
                                         @csrf @method('DELETE')
-                                        <button class="button" type="submit">Премахни</button>
+                                        <button class="button ui-editor-dialog__danger" type="submit">Премахни дисциплината от плана</button>
                                     </form>
                                 </div>
-                            </details>
+                            </dialog>
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="10" class="empty">В тази версия на плана няма добавени дисциплини.</td></tr>
+                    <tr><td colspan="8" class="empty">В тази версия на плана няма добавени дисциплини.</td></tr>
                 @endforelse
                 </tbody>
             </table>

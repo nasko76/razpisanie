@@ -7,13 +7,16 @@ use App\Models\StudentGroup;
 use App\Models\Subject;
 use App\Models\Teacher;
 use App\Models\TimetableEntry;
+use Illuminate\Support\Str;
 
 it('shows a blank public schedule until a specialty and course are selected', function () {
     $this->get(route('home'))
         ->assertOk()
         ->assertSee('Изберете специалност и курс')
+        ->assertSee('Актуална учебна година')
         ->assertSee('name="specialty_id"', false)
         ->assertSee('name="course_year"', false)
+        ->assertDontSee('Покажи разписанието')
         ->assertDontSee('name="academic_year"', false)
         ->assertDontSee('name="semester_type"', false);
 });
@@ -95,7 +98,9 @@ it('shows only the current semester by default and offers archives but not plann
     $response = $this->get(route('home', [
         'specialty_id' => $specialty->id,
         'course_year' => 1,
-    ]))->assertOk()->assertSee('Текущ семестър')->assertDontSee('Планиран семестър');
+    ]))->assertOk()->assertSee('Текущ семестър')->assertDontSee('Планиран семестър')
+        ->assertSee('class="schedule-table"', false)
+        ->assertDontSee('name="group_id"', false);
 
     expect($response->viewData('termOptions')->pluck('status')->all())->not->toContain(AcademicTerm::PLANNING);
 
@@ -103,7 +108,7 @@ it('shows only the current semester by default and offers archives but not plann
         'specialty_id' => $specialty->id,
         'course_year' => 1,
         'term' => '2025/2026|winter',
-    ]))->assertOk()->assertSee('2025/2026');
+    ]))->assertOk()->assertSee('2025/2026')->assertSee('Избран учебен период');
 
     $this->get(route('home', [
         'specialty_id' => $specialty->id,
@@ -165,6 +170,18 @@ it('shows the latest available term for the selected specialty and course', func
     $this->get(route('home', [
         'specialty_id' => $specialty->id,
         'course_year' => 2,
+    ]))
+        ->assertOk()
+        ->assertSee('Изберете група')
+        ->assertSee('name="group_id"', false)
+        ->assertDontSee('Целият курс')
+        ->assertDontSee('Гост-лектор')
+        ->assertDontSee('class="schedule-table"', false);
+
+    $this->get(route('home', [
+        'specialty_id' => $specialty->id,
+        'course_year' => 2,
+        'group_id' => $group->id,
     ]))
         ->assertOk()
         ->assertSee('2026/2027')
@@ -249,6 +266,62 @@ it('shows both distinct teachers for a subject in the public schedule', function
         ->assertDontSee('Иван Иванов, Иван Иванов');
 });
 
+it('renders each coverage allocation as one block while keeping different subjects separate', function () {
+    $specialty = Specialty::query()->create([
+        'name' => 'Изобразително изкуство',
+        'code' => 'ИИ',
+        'degree' => 'Бакалавър',
+    ]);
+    $group = StudentGroup::query()->create([
+        'specialty_id' => $specialty->id,
+        'curriculum_version_id' => null,
+        'course_year' => 1,
+        'group_name' => 'Група А',
+        'student_count' => 20,
+    ]);
+    $subject = Subject::query()->create([
+        'code' => 'RIS-101',
+        'name' => 'Разпределен блок',
+    ]);
+    $otherSubject = Subject::query()->create([
+        'code' => 'RIS-102',
+        'name' => 'Друга дисциплина',
+    ]);
+    $allocationId = (string) Str::uuid();
+
+    foreach ([
+        ['subject' => $subject, 'coverage_type' => 'lecture', 'start' => '08:00:00', 'end' => '08:45:00', 'hours' => 1],
+        ['subject' => $subject, 'coverage_type' => 'exercise', 'start' => '09:00:00', 'end' => '09:45:00', 'hours' => 1],
+        ['subject' => $subject, 'coverage_type' => 'self_study', 'start' => '10:00:00', 'end' => '11:45:00', 'hours' => 2],
+        ['subject' => $otherSubject, 'coverage_type' => 'lecture', 'start' => '08:00:00', 'end' => '08:45:00', 'hours' => 1],
+    ] as $entry) {
+        TimetableEntry::query()->create([
+            'group_id' => $group->id,
+            'subject_id' => $entry['subject']->id,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+            'cycle_week' => 1,
+            'weekday_no' => 1,
+            'start_time' => $entry['start'],
+            'end_time' => $entry['end'],
+            'duration_hours' => $entry['hours'],
+            'coverage_type' => $entry['coverage_type'],
+            'coverage_allocation_id' => $entry['subject']->id === $subject->id ? $allocationId : null,
+        ]);
+    }
+
+    $response = $this->get(route('home', [
+        'specialty_id' => $specialty->id,
+        'course_year' => 1,
+        'group_id' => $group->id,
+    ]))->assertOk()->assertSee('08:00–11:45')->assertSee('Л. 1 ч. · У. 1 ч. · С. 2 ч.');
+
+    expect($response->viewData('entries'))->toHaveCount(2)
+        ->and($response->viewData('entries')->firstWhere('subject_id', $subject->id)->display_duration_hours)->toBe(4)
+        ->and(substr_count($response->getContent(), 'Разпределен блок'))->toBe(1)
+        ->and(substr_count($response->getContent(), 'Друга дисциплина'))->toBe(1);
+});
+
 it('uses the saved part of day for public schedule placement after a time edit', function () {
     $specialty = Specialty::query()->create([
         'name' => 'Изобразително изкуство',
@@ -279,6 +352,7 @@ it('uses the saved part of day for public schedule placement after a time edit',
     $response = $this->get(route('home', [
         'specialty_id' => $specialty->id,
         'course_year' => 2,
+        'group_id' => $group->id,
         'cycle_week' => 1,
     ]))->assertOk();
 

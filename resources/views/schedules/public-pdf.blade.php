@@ -49,23 +49,28 @@
                             $teacherNamesKey = ($entry->student_flow_id !== null
                                 ? 'flow:'.$entry->student_flow_id
                                 : 'group:'.$entry->group_id).':'.$entry->subject_id;
-                            $teacherNames = $entry->coverage_type === 'self_study'
-                                ? []
-                                : ($teacherNamesBySubject[$teacherNamesKey] ?? []);
+                            $teacherNames = $teacherNamesBySubject[$teacherNamesKey] ?? [];
                             if ($teacherNames === [] && $entry->teacher) {
                                 $coverageLabel = $entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '');
-                                $teacherNames[] = $coverageLabel.trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name);
+                                $teacherNames[] = $coverageLabel.$entry->teacher->scheduleName();
                             }
+                            $coverageLabels = collect([
+                                'lecture' => 'Лекции',
+                                'exercise' => 'Упражнения',
+                                'self_study' => 'Самоподготовка',
+                            ])->filter(fn (string $label, string $type): bool => $entry->display_coverage_hours[$type] > 0)
+                                ->map(fn (string $label, string $type): string => $label.': '.$entry->display_coverage_hours[$type].' ч.')
+                                ->values();
                         @endphp
                         <tr>
                             <td>{{ $days[$entry->weekday_no] ?? $entry->weekday_no }}</td>
-                            <td>{{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }}<br>{{ $entry->duration_hours }} уч. ч.</td>
+                            <td>{{ substr($entry->display_start_time, 0, 5) }}–{{ substr($entry->display_end_time, 0, 5) }}<br>{{ $entry->display_duration_hours }} уч. ч.</td>
                             <td>
                                 {{ $entry->custom_subject_name ?: $entry->subject?->name }}
-                                @if($entry->coverage_type === 'self_study')<br><span class="muted">Самоподготовка</span>@endif
+                                @if($coverageLabels->isNotEmpty())<br><span class="muted">{{ $coverageLabels->join(' · ') }}</span>@endif
                                 @if($entry->note)<br><span class="muted">{{ $entry->note }}</span>@endif
                             </td>
-                            @unless($selectedGroup)<td>{{ $entry->group?->display_name }}</td>@endunless
+                            @unless($selectedGroup)<td>{{ implode(', ', $entry->display_group_names) }}</td>@endunless
                             <td>{{ implode(', ', $teacherNames) }}</td>
                             <td>{{ $entry->room?->name ?? 'Без зала' }}</td>
                         </tr>

@@ -33,6 +33,17 @@ class Teacher extends Model
         return self::SCHEDULE_COLORS[array_rand(self::SCHEDULE_COLORS)];
     }
 
+    public function scheduleName(): string
+    {
+        $normalizedFirstName = preg_replace('/\s+/u', ' ', trim((string) $this->first_name))
+            ?? trim((string) $this->first_name);
+        $firstName = explode(' ', $normalizedFirstName, 2)[0] ?? '';
+
+        $title = trim((string) $this->title);
+
+        return trim(($title === '' ? '' : $title.' ').$firstName.' '.trim((string) $this->last_name));
+    }
+
     public static function orderForSelection(Collection $teachers): Collection
     {
         return $teachers->sort(function (Teacher $left, Teacher $right): int {

@@ -84,6 +84,8 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
     Route::post('/schedules/{entry}/allocate-pool-entry', [ScheduleController::class, 'allocatePoolEntry'])->name('schedules.entries.allocate-pool');
     Route::post('/schedules/{entry}/distribute-pool-evenly', [ScheduleController::class, 'distributePoolEntriesEvenly'])->name('schedules.entries.distribute-pool');
     Route::post('/schedules/{entry}/merge-matching-flow', [ScheduleController::class, 'mergeMatchingEntriesIntoFlow'])->name('schedules.entries.merge-flow');
+    Route::post('/schedules/{entry}/conflict-confirmations', [ScheduleController::class, 'confirmConflicts'])->name('schedules.entries.confirm-conflicts');
+    Route::patch('/schedules/{entry}/editor', [ScheduleController::class, 'saveEditor'])->name('schedules.entries.save-editor');
     Route::put('/schedules/note', [ScheduleController::class, 'updateNote'])->name('schedules.note.update');
     Route::patch('/schedules/rooms/{room}/capacity', [ScheduleController::class, 'updateRoomCapacity'])->name('schedules.rooms.capacity.update');
     Route::get('/schedules/{group}/history', [ScheduleController::class, 'history'])->name('schedules.history');

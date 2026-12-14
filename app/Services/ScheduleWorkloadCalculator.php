@@ -18,12 +18,15 @@ class ScheduleWorkloadCalculator
      *     self_study:int,
      *     scheduled:float,
      *     lecture_scheduled:float,
+     *     lecture_pooled:float,
      *     lecture_remaining:float,
      *     lecture_excess:float,
      *     exercise_scheduled:float,
+     *     exercise_pooled:float,
      *     exercise_remaining:float,
      *     exercise_excess:float,
      *     self_study_scheduled:float,
+     *     self_study_pooled:float,
      *     self_study_remaining:float,
      *     pooled:float,
      *     remaining:float,
@@ -38,16 +41,26 @@ class ScheduleWorkloadCalculator
         $scheduled = 0.0;
         $pooled = 0.0;
         $lectureScheduled = 0.0;
+        $lecturePooled = 0.0;
         $exerciseScheduled = 0.0;
+        $exercisePooled = 0.0;
         $selfStudyScheduled = 0.0;
+        $selfStudyPooled = 0.0;
 
         foreach ($this->uniqueEntries($entries) as $entry) {
             $entryHours = $this->entrySemesterHours($entry, $term);
+            $coverageType = $this->normalizeCoverageType($entry->coverage_type);
             if ($entry->is_in_pool) {
                 $pooled += $entryHours;
+                if ($coverageType === 'lecture') {
+                    $lecturePooled += $entryHours;
+                } elseif ($coverageType === 'exercise') {
+                    $exercisePooled += $entryHours;
+                } elseif ($coverageType === 'self_study') {
+                    $selfStudyPooled += $entryHours;
+                }
             } else {
                 $scheduled += $entryHours;
-                $coverageType = $this->coverageType($entry->coverage_type);
                 if ($coverageType === 'lecture') {
                     $lectureScheduled += $entryHours;
                 } elseif ($coverageType === 'exercise') {
@@ -68,12 +81,15 @@ class ScheduleWorkloadCalculator
             'self_study' => $hours['self_study_hours'],
             'scheduled' => $scheduled,
             'lecture_scheduled' => $lectureScheduled,
+            'lecture_pooled' => $lecturePooled,
             'lecture_remaining' => max(0, $hours['lecture_hours'] - $lectureScheduled),
             'lecture_excess' => max(0, $lectureScheduled - $hours['lecture_hours']),
             'exercise_scheduled' => $exerciseScheduled,
+            'exercise_pooled' => $exercisePooled,
             'exercise_remaining' => max(0, $hours['exercise_hours'] - $exerciseScheduled),
             'exercise_excess' => max(0, $exerciseScheduled - $hours['exercise_hours']),
             'self_study_scheduled' => $selfStudyScheduled,
+            'self_study_pooled' => $selfStudyPooled,
             'self_study_remaining' => max(0, $hours['self_study_hours'] - $selfStudyScheduled),
             'pooled' => $pooled,
             'remaining' => max(0, $required - $scheduled),
@@ -101,8 +117,6 @@ class ScheduleWorkloadCalculator
                 return implode('|', [
                     'flow',
                     $entry->student_flow_id,
-                    $entry->subject_id ?? '',
-                    $entry->custom_subject_name ?? '',
                     $entry->academic_year,
                     $entry->semester_type,
                     $entry->occurs_on?->format('Y-m-d') ?? $entry->cycle_week,
@@ -110,13 +124,13 @@ class ScheduleWorkloadCalculator
                     $entry->start_time,
                     $entry->end_time,
                     $entry->duration_hours,
-                    $this->coverageType($entry->coverage_type) ?? '',
+                    $this->normalizeCoverageType($entry->coverage_type) ?? '',
                 ]);
             })
             ->values();
     }
 
-    private function coverageType(?string $coverageType): ?string
+    public function normalizeCoverageType(?string $coverageType): ?string
     {
         return match ($coverageType) {
             'lecture', 'Лекции', 'лекции', 'Лекция', 'лекция' => 'lecture',

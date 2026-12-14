@@ -31,7 +31,7 @@
                 @php($entry = $entries->get($placement['entry_id']))
                 <tr>
                     <td>{{ $entry?->subject?->name ?? $entry?->custom_subject_name ?? 'За уточняване' }}</td>
-                    <td>{{ $entry?->teacher ? trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name) : 'За уточняване' }}</td>
+                    <td>{{ $entry?->teacher?->scheduleName() ?? 'За уточняване' }}</td>
                     <td>{{ $entry?->room?->name ?? 'За уточняване' }}</td>
                     <td>{{ $placement['cycle_week'] }} · {{ \App\Services\ScheduleService::WEEKDAYS[$placement['weekday_no']] }}</td>
                     <td>{{ substr($placement['start_time'], 0, 5) }}–{{ substr($placement['end_time'], 0, 5) }} · {{ $entry?->duration_hours ?? '—' }} уч. ч.</td>

@@ -11,7 +11,7 @@
         body { margin:0; background:var(--canvas); color:var(--ink); font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
         a { color:inherit; text-decoration:none; }
         button,select { font:inherit; }
-        .shell { max-width:1420px; margin:auto; padding:24px clamp(14px,3vw,40px) 48px; }
+        .shell { max-width:1800px; margin:auto; padding:24px clamp(14px,3vw,40px) 48px; }
         .topbar,.heading,.schedule-head { display:flex; align-items:center; justify-content:space-between; gap:18px; }
         .topbar { margin-bottom:36px; color:var(--muted); font-size:13px; }
         .brand { display:flex; align-items:center; gap:11px; color:var(--ink); font-weight:750; }
@@ -23,17 +23,20 @@
         h2 { margin:0; font-size:16px; }
         .lede,.muted { color:var(--muted); }
         .lede { margin:0; }
-        .layout { display:grid; grid-template-columns:minmax(230px,300px) minmax(0,1fr); align-items:start; gap:18px; }
+        .layout { display:block; }
         .panel { overflow:hidden; border:1px solid var(--line); border-radius:15px; background:var(--paper); box-shadow:0 7px 25px rgba(32,54,41,.035); }
-        .filters { padding:20px; }
-        .filters h2 { margin-bottom:14px; }
-        label { display:block; margin:13px 0 6px; color:var(--muted); font-size:12px; font-weight:650; }
+        .filters { margin-bottom:16px; padding:16px 20px; }
+        .filters h2 { margin:0; }
+        .filters-period-row { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+        .term { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 9px; color:var(--muted); font-size:12px; }
+        .term strong { color:var(--ink); font-size:14px; }
+        .period-select { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:12px; }
+        .filters-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); align-items:end; gap:12px; margin-top:14px; }
+        .filters-fields label { display:block; margin:0 0 6px; color:var(--muted); font-size:12px; font-weight:650; }
         select { width:100%; min-height:42px; padding:0 11px; border:1px solid var(--line); border-radius:9px; background:white; color:var(--ink); }
+        .period-select select { width:auto; min-width:210px; }
         .button { display:inline-flex; min-height:42px; align-items:center; justify-content:center; padding:0 15px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); font-weight:650; cursor:pointer; }
         .button.primary { border-color:var(--green); background:var(--green); color:#fff; }
-        .filters .button { width:100%; margin-top:17px; }
-        .term { margin-top:19px; padding-top:15px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
-        .term strong { display:block; margin-top:4px; color:var(--ink); font-size:13px; }
         .schedule-head { padding:17px 19px; border-bottom:1px solid var(--line); }
         .schedule-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:10px; }
         .cycle,.public-actions { display:flex; flex-wrap:wrap; gap:7px; }
@@ -41,9 +44,9 @@
         .cycle a.active { border-color:var(--green); background:var(--soft); color:var(--green); }
         .public-actions .button { min-height:36px; padding:0 10px; font-size:12px; }
         .grid-wrap { overflow-x:auto; padding:12px; }
-        .schedule-table { display:block; width:100%; min-width:850px; }
+        .schedule-table { display:block; width:100%; min-width:900px; }
         .schedule-table thead,.schedule-table tbody { display:block; }
-        .schedule-table tr { display:grid; grid-template-columns:minmax(108px,120px) repeat(7,minmax(0,1fr)); align-items:stretch; gap:6px; margin-bottom:6px; }
+        .schedule-table tr { display:grid; grid-template-columns:minmax(118px,135px) repeat(7,minmax(0,1fr)); align-items:stretch; gap:6px; margin-bottom:6px; }
         .schedule-table th,.schedule-table td { display:block; min-width:0; }
         .schedule-table th { padding:8px; color:var(--muted); font-size:11px; font-weight:750; text-align:left; text-transform:uppercase; letter-spacing:.06em; }
         .schedule-table tbody td { display:flex; }
@@ -63,22 +66,29 @@
         .empty-state h2 { margin:8px 0; }
         .empty-state p { max-width:420px; margin:0 auto; color:var(--muted); }
         .mobile-note { display:none; padding:0 19px 14px; color:var(--muted); font-size:11px; }
-        @media(max-width:900px) { .layout { grid-template-columns:1fr; } .heading { align-items:start; flex-direction:column; } }
-        @media(max-width:560px) { .shell { padding:17px 12px 32px; } .topbar { margin-bottom:25px; } .brand span:last-child { display:none; } .toplinks { gap:9px; } .schedule-head { align-items:start; flex-direction:column; } .schedule-controls { justify-content:flex-start; } .mobile-note { display:block; } }
-        @page { size:landscape; margin:10mm; }
+        @media(max-width:900px) { .heading { align-items:start; flex-direction:column; } }
+        @media(max-width:560px) { .shell { padding:17px 12px 32px; } .topbar { margin-bottom:25px; } .brand span:last-child { display:none; } .toplinks { gap:9px; } .filters { padding:14px; } .filters-period-row { align-items:flex-start; flex-direction:column; } .period-select { align-items:flex-start; flex-direction:column; gap:5px; } .period-select select { width:100%; } .filters-fields { grid-template-columns:minmax(0,1fr); } .schedule-head { align-items:start; flex-direction:column; } .schedule-controls { justify-content:flex-start; } .mobile-note { display:block; } }
+        @page { size:landscape; margin:7mm; }
         @media print {
             body { background:#fff; }
             .shell { max-width:none; padding:0; }
             .topbar,.heading,.filters,.schedule-controls,.mobile-note { display:none !important; }
             .layout { display:block; }
             .panel { overflow:visible; border:0; box-shadow:none; }
-            .schedule-head { padding:0 0 10px; }
+            .schedule-head { padding:0 0 6px; break-after:avoid-page; }
             .grid-wrap { overflow:visible; padding:0; }
             .schedule-table { min-width:0; }
-            .schedule-table tr { grid-template-columns:100px repeat(7,minmax(0,1fr)); gap:3px; margin-bottom:3px; break-inside:avoid; }
-            .block-label,.cell { min-height:70px; }
-            .week-schedule { break-after:page; }
-            .week-schedule:last-child { break-after:auto; }
+            .schedule-table tr { grid-template-columns:95px repeat(7,minmax(0,1fr)); gap:2px; margin-bottom:2px; break-inside:avoid; page-break-inside:avoid; }
+            .block-label,.cell { min-height:0; padding:4px; }
+            .block-label { font-size:9px; }
+            .block-label strong { margin-bottom:2px; font-size:10px; }
+            .cell { border-color:#ddd; }
+            .lesson { margin-bottom:2px; padding:4px; border-radius:4px; }
+            .lesson-title { font-size:9px; }
+            .lesson-meta { margin-top:2px; font-size:8px; line-height:1.2; }
+            .week-schedule { margin:0; break-inside:avoid-page; page-break-inside:avoid; break-after:page; page-break-after:always; }
+            .week-schedule + .week-schedule { margin-top:0; }
+            .week-schedule:last-child { break-after:auto; page-break-after:auto; }
         }
     </style>
 </head>
@@ -102,63 +112,72 @@
 
         <div class="layout">
             <form class="panel filters" method="GET" action="{{ route('home') }}" id="schedule-filters">
-                <h2>Избор на разписание</h2>
-                <label for="term">Учебен семестър</label>
-                <select id="term" name="term" onchange="this.form.submit()">
-                    @foreach($termOptions as $termOption)
-                        <option value="{{ $termOption->academic_year }}|{{ $termOption->semester_type }}" @selected($selectedTermKey === $termOption->academic_year.'|'.$termOption->semester_type)>
-                            {{ $termOption->semester_type === 'winter' ? 'Зима ' : 'Лято ' }}{{ $termOption->academic_year }}{{ $termOption->status === \App\Models\AcademicTerm::CURRENT ? ' · текущ' : ' · архив' }}
-                        </option>
-                    @endforeach
-                </select>
-
-                <label for="specialty_id">Специалност</label>
-                <select id="specialty_id" name="specialty_id" required>
-                    <option value="">Изберете специалност</option>
-                    @foreach($specialties as $specialty)
-                        <option value="{{ $specialty->id }}" @selected($selectedSpecialtyId === $specialty->id)>{{ $specialty->name }}</option>
-                    @endforeach
-                </select>
-
-                <label for="course_year">Курс</label>
-                <select id="course_year" name="course_year" required @disabled($selectedSpecialtyId === null || empty($courseYearsBySpecialty[$selectedSpecialtyId] ?? []))>
-                    <option value="">Изберете курс</option>
-                    @foreach($courseYearsBySpecialty[$selectedSpecialtyId] ?? [] as $year)
-                        <option value="{{ $year }}" @selected($selectedCourseYear === $year)>{{ $year }}. курс</option>
-                    @endforeach
-                </select>
-
-                <div id="group-filter" @if(!$hasSelection || $groups->isEmpty()) hidden @endif>
-                    <label for="group_id">Група <span class="muted">(по избор)</span></label>
-                    <select id="group_id" name="group_id">
-                        <option value="">Целият курс</option>
-                        @foreach($groups as $group)
-                            <option value="{{ $group->id }}" @selected($selectedGroup?->id === $group->id)>{{ $group->display_name }}</option>
-                        @endforeach
-                    </select>
+                <div class="filters-period-row">
+                    <div class="term" aria-label="Учебна година и семестър">
+                        <span>{{ $termHeading }}</span>
+                        <strong>{{ $academicYear }}</strong>
+                        <strong>{{ $semesterLabel }}</strong>
+                    </div>
+                    @if($termOptions->isNotEmpty())
+                        <label class="period-select" for="term">
+                            <span>Учебен период</span>
+                            <select id="term" name="term" onchange="this.form.requestSubmit()">
+                                @foreach($termOptions as $termOption)
+                                    <option value="{{ $termOption->academic_year }}|{{ $termOption->semester_type }}" @selected($selectedTermKey === $termOption->academic_year.'|'.$termOption->semester_type)>
+                                        {{ $termOption->semester_type === 'winter' ? 'Зимен семестър ' : 'Летен семестър ' }}{{ $termOption->academic_year }}{{ $termOption->status === \App\Models\AcademicTerm::CURRENT ? ' · текущ' : ' · архив' }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </label>
+                    @endif
                 </div>
 
+                <h2 style="margin-top:14px">Избор на разписание</h2>
+                <div class="filters-fields">
+                    <div>
+                        <label for="specialty_id">Специалност</label>
+                        <select id="specialty_id" name="specialty_id">
+                            <option value="">Изберете специалност</option>
+                            @foreach($specialties as $specialty)
+                                <option value="{{ $specialty->id }}" @selected($selectedSpecialtyId === $specialty->id)>{{ $specialty->name }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    <div>
+                        <label for="course_year">Курс</label>
+                        <select id="course_year" name="course_year" @disabled($selectedSpecialtyId === null || empty($courseYearsBySpecialty[$selectedSpecialtyId] ?? []))>
+                            <option value="">Изберете курс</option>
+                            @foreach($courseYearsBySpecialty[$selectedSpecialtyId] ?? [] as $year)
+                                <option value="{{ $year }}" @selected($selectedCourseYear === $year)>{{ $year }}. курс</option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    @if($hasGroups)
+                        <div id="group-filter">
+                            <label for="group_id">Група</label>
+                            <select id="group_id" name="group_id">
+                                <option value="">Изберете група</option>
+                                @foreach($groups as $group)
+                                    <option value="{{ $group->id }}" @selected($selectedGroup?->id === $group->id)>{{ $group->display_name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    @endif
+                </div>
                 @if($hasSelection)
                     <input type="hidden" name="cycle_week" value="{{ $cycleWeek }}">
                     <input type="hidden" name="week_view" value="{{ $weekView }}">
                 @endif
-                <button class="button primary" type="submit">Покажи разписанието</button>
-
-                @if($hasSelection)
-                    <div class="term">
-                        Актуална учебна година
-                        <strong>{{ $academicYear }}</strong>
-                        <strong>{{ $semesterLabel }}</strong>
-                    </div>
-                @endif
             </form>
 
             <section class="panel">
-                @if(!$hasSelection)
+                @if(!$scheduleIsReady)
                     <div class="empty-state">
                         <div class="symbol">▦</div>
-                        <h2>Изберете специалност и курс</h2>
-                        <p>Разписанието ще се покаже тук. Учебната година и семестърът се определят автоматично.</p>
+                        <h2>{{ $hasGroups ? 'Изберете група' : 'Изберете специалност и курс' }}</h2>
+                        <p>Разписанието ще се покаже автоматично след избора. Учебната година и семестърът се определят автоматично.</p>
                     </div>
                 @else
                     <header class="schedule-head">
@@ -210,20 +229,27 @@
                                                             <article class="lesson {{ $entry->student_flow_id ? 'flow-entry' : '' }}" style="--teacher-color: {{ $leadTeacherColor }}; --teacher-color-soft: {{ $leadTeacherColor }}1A">
                                                                 <span class="lesson-title">{{ $entry->custom_subject_name ?: $entry->subject?->name }}</span>
                                                                 @php
-                                                                    $subjectTeacherNames = $entry->coverage_type === 'self_study'
-                                                                        ? []
-                                                                        : ($teacherNamesBySubject[$teacherNamesKey] ?? []);
+                                                                    $subjectTeacherNames = $teacherNamesBySubject[$teacherNamesKey] ?? [];
                                                                     if ($subjectTeacherNames === [] && $entry->teacher) {
                                                                         $coverageLabel = $entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '');
-                                                                        $subjectTeacherNames[] = $coverageLabel.trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name);
+                                                                        $subjectTeacherNames[] = $coverageLabel.$entry->teacher->scheduleName();
                                                                     }
+                                                                    $coverageLabels = collect([
+                                                                        'lecture' => 'Л.',
+                                                                        'exercise' => 'У.',
+                                                                        'self_study' => 'С.',
+                                                                    ])->filter(fn (string $label, string $type): bool => $entry->display_coverage_hours[$type] > 0)
+                                                                        ->map(fn (string $label, string $type): string => $label.' '.$entry->display_coverage_hours[$type].' ч.')
+                                                                        ->values();
                                                                 @endphp
                                                                 <span class="lesson-meta">
-                                                                    {{ substr($entry->start_time, 0, 5) }}–{{ substr($entry->end_time, 0, 5) }}
-                                                                    · {{ $entry->duration_hours }} уч. ч.
+                                                                    {{ substr($entry->display_start_time, 0, 5) }}–{{ substr($entry->display_end_time, 0, 5) }}
+                                                                    · {{ $entry->display_duration_hours }} уч. ч.
                                                                     · {{ $entry->room?->name ?? 'Без зала' }}
-                                                                    @if($entry->coverage_type === 'self_study') · Самоподготовка@endif
                                                                 </span>
+                                                                @if($coverageLabels->isNotEmpty())
+                                                                    <span class="lesson-meta">{{ $coverageLabels->join(' · ') }}</span>
+                                                                @endif
                                                                 @if($subjectTeacherNames !== [])
                                                                     <div class="lesson-meta lesson-teachers">
                                                                         @foreach($subjectTeacherNames as $subjectTeacherName)
@@ -232,7 +258,7 @@
                                                                     </div>
                                                                 @endif
                                                                 @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $entry->studentFlow->name }}</span>@endif
-                                                                @if(!$selectedGroup)<span class="lesson-meta">{{ $entry->group?->display_name }}</span>@endif
+                                                                @if(!$selectedGroup && $entry->display_group_names !== [])<span class="lesson-meta">{{ implode(', ', $entry->display_group_names) }}</span>@endif
                                                                 @if($entry->note)<span class="lesson-meta">{{ $entry->note }}</span>@endif
                                                             </article>
                                                         @empty
@@ -254,6 +280,7 @@
     <script>
         const groups = @json($groupOptions);
         const courseYearsBySpecialty = @json($courseYearsBySpecialty);
+        const filterForm = document.getElementById('schedule-filters');
         const specialty = document.getElementById('specialty_id');
         const course = document.getElementById('course_year');
         const groupFilter = document.getElementById('group-filter');
@@ -281,7 +308,7 @@
             const available = groups.filter((group) =>
                 String(group.specialty_id) === specialty.value && String(group.course_year) === course.value
             );
-            groupSelect.replaceChildren(new Option('Целият курс', ''));
+            groupSelect.replaceChildren(new Option('Изберете група', ''));
             available.forEach((group) => {
                 const option = new Option(group.group_name, group.id);
                 option.selected = Number(selectedGroup) === Number(group.id);
@@ -294,7 +321,11 @@
             refreshCourses(false);
             refreshGroups();
         });
-        course.addEventListener('change', refreshGroups);
+        course.addEventListener('change', () => {
+            refreshGroups();
+            filterForm.requestSubmit();
+        });
+        groupSelect?.addEventListener('change', () => filterForm.requestSubmit());
         refreshCourses();
         refreshGroups();
         document.getElementById('print-schedule')?.addEventListener('click', () => window.print());

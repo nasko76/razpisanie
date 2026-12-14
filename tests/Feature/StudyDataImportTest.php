@@ -1156,7 +1156,7 @@ it('creates an imported student flow from the anchor row and following in-flow r
     $first = $service->generateForGroup($groupOne, '2026/2027', 'winter');
     $service->generateForGroup($groupTwo, '2026/2027', 'winter');
     expect($first['entries'])->toBeEmpty()
-        ->and(TimetableEntry::query()->where('student_flow_id', $flow->id)->where('is_in_pool', true)->count())->toBe(3);
+        ->and(TimetableEntry::query()->where('student_flow_id', $flow->id)->where('is_in_pool', true)->count())->toBe(6);
 });
 
 it('imports abbreviated curriculum control values into the summary plan', function () {

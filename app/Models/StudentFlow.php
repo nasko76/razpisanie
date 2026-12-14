@@ -32,7 +32,38 @@ class StudentFlow extends Model
 
     public function supportsCoverageType(?string $coverageType): bool
     {
-        return $coverageType !== null && in_array($coverageType, $this->coverageTypes(), true);
+        $normalizedCoverageType = match (mb_strtolower(trim((string) $coverageType))) {
+            'lecture', 'лекция', 'лекции' => 'lecture',
+            'exercise', 'упражнение', 'упражнения' => 'exercise',
+            default => null,
+        };
+
+        return $normalizedCoverageType !== null && in_array($normalizedCoverageType, $this->coverageTypes(), true);
+    }
+
+    public function supportsSubject(?Subject $subject): bool
+    {
+        return $subject !== null
+            && $this->subject !== null
+            && $this->subject->matchesFlowSubject($subject);
+    }
+
+    public function supportsEntry(TimetableEntry $entry, ?string $coverageType = null): bool
+    {
+        $entry->loadMissing('subject');
+
+        return $this->supportsCoverageType($coverageType ?? $entry->coverage_type)
+            && $this->supportsSubject($entry->subject);
+    }
+
+    public function getDisplayNameAttribute(): string
+    {
+        $subjectName = trim((string) $this->subject?->name);
+        $flowName = trim($this->name);
+
+        return $subjectName === '' || mb_stripos($flowName, $subjectName) === 0
+            ? $flowName
+            : $subjectName.' · '.$flowName;
     }
 
     public function subject(): BelongsTo

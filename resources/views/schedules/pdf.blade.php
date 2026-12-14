@@ -41,7 +41,7 @@
                     <td>{{ $entry->occurs_on?->format('d.m.Y') ?? '—' }}</td>
                     <td>{{ $entry->subject?->name ?? $entry->custom_subject_name }} @if($entry->note)<br><small>{{ $entry->note }}</small>@endif</td>
                     <td>
-                        {{ $entry->coverage_type === 'self_study' ? 'Самоподготовка' : implode(', ', $teacherNamesBySubject[$teacherNamesKey] ?? ($entry->teacher ? [($entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '')).trim(($entry->teacher->title ? $entry->teacher->title.' ' : '').$entry->teacher->first_name.' '.$entry->teacher->last_name)] : [])) }}
+                        {{ $entry->coverage_type === 'self_study' ? 'Самоподготовка' : implode(', ', $teacherNamesBySubject[$teacherNamesKey] ?? ($entry->teacher ? [($entry->coverage_type === 'lecture' ? 'Лекции: ' : ($entry->coverage_type === 'exercise' ? 'Упражнения: ' : '')).$entry->teacher->scheduleName()] : [])) }}
                     </td>
                     <td>
                         @if($entry->room)
