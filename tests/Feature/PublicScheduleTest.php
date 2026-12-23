@@ -86,7 +86,7 @@ it('shows only the current semester by default and offers archives but not plann
             'group_id' => $group->id,
             'academic_year' => '2026/2027',
             'semester_type' => $term['semester_type'],
-            'cycle_week' => 1,
+            'cycle_week' => $index === 0 ? 1 : 2,
             'weekday_no' => $index + 1,
             'start_time' => '09:00:00',
             'end_time' => '10:30:00',
@@ -232,7 +232,7 @@ it('shows both distinct teachers for a subject in the public schedule', function
             'teacher_id' => $teacher->id,
             'academic_year' => '2026/2027',
             'semester_type' => 'winter',
-            'cycle_week' => 1,
+            'cycle_week' => $index === 0 ? 1 : 2,
             'weekday_no' => $index + 1,
             'start_time' => '09:00:00',
             'end_time' => '12:45:00',
@@ -252,17 +252,49 @@ it('shows both distinct teachers for a subject in the public schedule', function
         'end_time' => '12:45:00',
         'duration_hours' => 4,
     ]);
+    $sameTeacherSubject = Subject::query()->create([
+        'code' => 'RIS-102',
+        'name' => 'Комбинирана дисциплина',
+    ]);
+    foreach ([
+        ['cycle_week' => 1, 'coverage_type' => 'lecture'],
+        ['cycle_week' => 2, 'coverage_type' => 'exercise'],
+    ] as $lesson) {
+        TimetableEntry::query()->create([
+            'group_id' => $group->id,
+            'subject_id' => $sameTeacherSubject->id,
+            'teacher_id' => $teachers->first()->id,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+            'cycle_week' => $lesson['cycle_week'],
+            'weekday_no' => 4,
+            'start_time' => '09:00:00',
+            'end_time' => '12:45:00',
+            'duration_hours' => 4,
+            'coverage_type' => $lesson['coverage_type'],
+        ]);
+    }
 
-    $this->get(route('home', [
+    $response = $this->get(route('home', [
         'specialty_id' => $specialty->id,
         'course_year' => 2,
         'group_id' => $group->id,
-    ]))
-        ->assertOk()
+    ]))->assertOk();
+    expect($response->viewData('teacherNamesBySubject'))->toBe([
+        'group:'.$group->id.':'.$subject->id => [
+            'Лекции: доц. Иван Иванов',
+            'Упражнения: гл. ас. Мария Петрова',
+        ],
+        'group:'.$group->id.':'.$sameTeacherSubject->id => [
+            'Лекции и упражнения: доц. Иван Иванов',
+        ],
+    ]);
+
+    $response
         ->assertSee('Лекции: доц. Иван Иванов')
         ->assertSee('Упражнения: гл. ас. Мария Петрова')
         ->assertSee('style="--teacher-color: #BBDDEE; --teacher-color-soft: #BBDDEE1A"', false)
-        ->assertDontSee('Лекции: доц. Иван Иванов, Лекции: доц. Иван Иванов')
+        ->assertSee('Лекции и упражнения: доц. Иван Иванов')
         ->assertDontSee('Иван Иванов, Иван Иванов');
 });
 

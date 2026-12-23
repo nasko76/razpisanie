@@ -8,6 +8,7 @@ use App\Models\Room;
 use App\Models\ScheduleNote;
 use App\Models\StudentFlow;
 use App\Models\StudentGroup;
+use App\Models\Subject;
 use App\Models\Teacher;
 use App\Models\TimetableEntry;
 use App\Services\ScheduleBlockPresenter;
@@ -192,6 +193,7 @@ class ScheduleController extends Controller
         $entryMissingResourcesById = collect();
         $entryFlowMergeCandidatesById = collect();
         $poolTeachers = collect();
+        $flowDisplayNames = [];
         $academicTerm = AcademicTerm::query()
             ->where('academic_year', $academicYear)
             ->where('semester_type', $semesterType)
@@ -207,7 +209,7 @@ class ScheduleController extends Controller
                 ->orderBy('semester_no')
                 ->get();
             $allEntries = TimetableEntry::query()
-                ->with(['subject', 'teacher', 'room', 'studentFlow'])
+                ->with(['subject', 'teacher', 'room', 'studentFlow.subject'])
                 ->where(function ($query) use ($selectedGroup): void {
                     $query->where('group_id', $selectedGroup->id)
                         ->orWhereHas('studentFlow.groups', fn ($groupsQuery) => $groupsQuery->whereKey($selectedGroup->id));
@@ -220,6 +222,21 @@ class ScheduleController extends Controller
                 ->orderBy('start_time')
                 ->get();
             $teacherAssignmentResolver->resolveForGroup($allEntries, $selectedGroup, $academicYear, $semesterType);
+            foreach ($allEntries as $entry) {
+                $curriculumSubject = $curriculumSubjects->first(
+                    fn (CurriculumSubject $plan): bool => $entry->subject_id === $plan->subject_id
+                        || $entry->subject?->isExplicitlyEquivalentTo($plan->subject)
+                        || $entry->studentFlow?->subject_id === $plan->subject_id
+                        || $entry->studentFlow?->subject?->isExplicitlyEquivalentTo($plan->subject),
+                );
+                if ($curriculumSubject?->subject !== null) {
+                    if ($entry->studentFlow !== null) {
+                        $flowDisplayNames[$entry->student_flow_id] = $curriculumSubject->subject->name;
+                    }
+                    $entry->setRelation('subject', $curriculumSubject->subject);
+                }
+            }
+
             $entries = $workloadCalculator->uniqueEntries($allEntries->where('is_in_pool', false));
             $poolEntries = $workloadCalculator->uniqueEntries($allEntries->where('is_in_pool', true));
             $poolEntries = $poolEntries
@@ -292,26 +309,53 @@ class ScheduleController extends Controller
         }
         $workloadBalances = $selectedGroup === null
             ? collect()
-            : $curriculumSubjects->mapWithKeys(fn (CurriculumSubject $curriculumSubject): array => [
-                $curriculumSubject->subject_id => $workloadCalculator->balance(
+            : $curriculumSubjects->mapWithKeys(function (CurriculumSubject $curriculumSubject) use (
+                $allEntries,
+                $academicTerm,
+                $workloadCalculator,
+            ): array {
+                $subjectEntries = $allEntries->filter(fn (TimetableEntry $entry): bool => $entry->subject_id === $curriculumSubject->subject_id
+                    || ($entry->student_flow_id !== null
+                        && $entry->studentFlow?->supportsSubject($curriculumSubject->subject))
+                    || $entry->subject?->matchesFlowSubject($curriculumSubject->subject));
+
+                return [$curriculumSubject->subject_id => $workloadCalculator->balance(
                     $curriculumSubject,
-                    $allEntries->where('subject_id', $curriculumSubject->subject_id),
+                    $subjectEntries,
                     $academicTerm,
-                ),
-            ]);
-        $placedEntries = ($allEntries ?? collect())->where('is_in_pool', false);
-        $placedCoverage = $placedEntries->map(function (TimetableEntry $entry) use ($workloadCalculator): array {
+                )];
+            });
+        $placedEntries = $allEntries->where('is_in_pool', false);
+        $subjectIdsByEquivalence = collect();
+        if ($placedEntries->contains(fn (TimetableEntry $entry): bool => $entry->subject_id !== null)) {
+            $subjects = Subject::query()->with('equivalentSubjects')->get(['id', 'name']);
+            $subjectsByName = $subjects->groupBy(fn (Subject $subject): string => $subject->equivalenceSignature());
+            $subjectIdsByEquivalence = $subjects->mapWithKeys(function (Subject $subject) use ($subjectsByName): array {
+                $ids = $subjectsByName->get($subject->equivalenceSignature(), collect())
+                    ->pluck('id')
+                    ->merge($subject->equivalentSubjects->pluck('id'))
+                    ->map(fn ($id): int => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                return [$subject->id => $ids];
+            });
+        }
+        $placedCoverage = $placedEntries->map(function (TimetableEntry $entry) use ($workloadCalculator, $subjectIdsByEquivalence): array {
             $subject = $entry->studentFlow?->subject ?? $entry->subject;
 
             return [
                 'subject_id' => $subject?->id,
-                'equivalent_ids' => $subject?->equivalentIds() ?? [],
+                'equivalent_ids' => $subject === null
+                    ? []
+                    : ($subjectIdsByEquivalence->get($subject->id) ?? [(int) $subject->id]),
                 'coverage_type' => $workloadCalculator->normalizeCoverageType($entry->coverage_type),
             ];
         });
         $poolEntries = ($poolEntries ?? collect())
             ->filter(function (object $poolGroup) use ($workloadBalances, $placedCoverage, $workloadCalculator): bool {
-                $subjectId = $poolGroup->entry->subject_id;
+                $subjectId = $poolGroup->entry->subject?->id ?? $poolGroup->entry->subject_id;
                 $balance = $subjectId === null ? null : $workloadBalances->get($subjectId);
                 if ($subjectId !== null
                     && $poolGroup->blocks->every(function (TimetableEntry $block) use ($placedCoverage, $subjectId, $workloadCalculator): bool {
@@ -325,10 +369,22 @@ class ScheduleController extends Controller
                 }
 
                 if ($balance !== null) {
-                    return $balance['remaining'] > 0
-                        || ($balance['self_study_remaining'] > 0 && $poolGroup->blocks->contains(
-                            fn (TimetableEntry $block): bool => $workloadCalculator->normalizeCoverageType($block->coverage_type) === 'self_study',
-                        ));
+                    return $poolGroup->blocks->contains(function (TimetableEntry $block) use ($balance, $workloadCalculator): bool {
+                        $coverageType = $workloadCalculator->normalizeCoverageType($block->coverage_type);
+
+                        return match ($coverageType) {
+                            'lecture' => $balance['lecture'] > 0
+                                ? $balance['lecture_remaining'] > 0
+                                : $balance['remaining'] > 0,
+                            'exercise' => $balance['exercise'] > 0
+                                ? $balance['exercise_remaining'] > 0
+                                : $balance['remaining'] > 0,
+                            'self_study' => $balance['self_study'] > 0
+                                ? $balance['self_study_remaining'] > 0
+                                : $balance['remaining'] > 0,
+                            default => $balance['remaining'] > 0,
+                        };
+                    });
                 }
 
                 return $subjectId === null
@@ -350,7 +406,9 @@ class ScheduleController extends Controller
             'required' => $workloadBalances->sum('required'),
             'scheduled' => $workloadBalances->sum('scheduled'),
             'pooled' => $poolEntries
-                ->filter(fn (object $poolGroup): bool => $workloadBalances->has($poolGroup->entry->subject_id))
+                ->filter(fn (object $poolGroup): bool => $workloadBalances->has(
+                    $poolGroup->entry->subject?->id ?? $poolGroup->entry->subject_id,
+                ))
                 ->sum('pool_hours'),
             'remaining' => $workloadBalances->sum('remaining'),
             'excess' => $workloadBalances->sum('excess'),
@@ -419,10 +477,11 @@ class ScheduleController extends Controller
             'entries' => $displayEntries,
             'poolEntries' => $poolEntries,
             'poolTeachers' => $poolTeachers,
+            'flowDisplayNames' => $flowDisplayNames,
             'teachers' => Teacher::orderForSelection(Teacher::query()->get()),
             'rooms' => Room::query()->where('is_active', true)->orderBy('name')->get(),
             'studentFlows' => StudentFlow::query()->with(['groups', 'subject'])->whereNotNull('subject_id')->orderBy('name')->get(),
-            'teacherNamesBySubject' => $this->teacherNamesBySubject($entries),
+            'teacherNamesBySubject' => $this->teacherNamesBySubject($allEntries),
             'leadTeacherBySubject' => $this->leadTeacherBySubject($allEntries),
             'dayParts' => [
                 ['key' => 'morning', 'label' => 'Сутрин', 'after' => null, 'before' => '12:00'],
@@ -1497,22 +1556,26 @@ class ScheduleController extends Controller
         return $entries->whereNotNull('subject_id')
             ->filter(fn (TimetableEntry $entry): bool => in_array($this->normalizedCoverageType($entry->coverage_type), ['lecture', 'exercise'], true))
             ->groupBy(fn (TimetableEntry $entry): string => $this->teacherNamesScopeKey($entry))
-            ->map(fn (Collection $subjectEntries): array => $subjectEntries
-                ->groupBy(fn (TimetableEntry $entry): string => $this->normalizedCoverageType($entry->coverage_type) ?? '')
-                ->flatMap(function (Collection $componentEntries, string $coverageType): array {
-                    $prefix = match ($coverageType) {
-                        'lecture' => 'Лекции: ',
-                        'exercise' => 'Упражнения: ',
-                        default => '',
-                    };
+            ->map(function (Collection $subjectEntries): array {
+                $teachersByType = collect(['lecture', 'exercise'])
+                    ->mapWithKeys(fn (string $coverageType): array => [$coverageType => $subjectEntries
+                        ->filter(fn (TimetableEntry $entry): bool => $this->normalizedCoverageType($entry->coverage_type) === $coverageType)
+                        ->pluck('teacher')
+                        ->filter()
+                        ->unique('id')
+                        ->keyBy('id')]);
+                $lectureTeachers = $teachersByType->get('lecture', collect());
+                $exerciseTeachers = $teachersByType->get('exercise', collect());
+                $teacherNames = $lectureTeachers
+                    ->map(fn (Teacher $teacher): string => ($exerciseTeachers->has($teacher->id)
+                        ? 'Лекции и упражнения: '
+                        : 'Лекции: ').$teacher->scheduleName())
+                    ->merge($exerciseTeachers
+                        ->reject(fn (Teacher $teacher): bool => $lectureTeachers->has($teacher->id))
+                        ->map(fn (Teacher $teacher): string => 'Упражнения: '.$teacher->scheduleName()));
 
-                    return collect($this->teacherNames($componentEntries->pluck('teacher')->filter()))
-                        ->map(fn (string $name): string => $prefix.$name)
-                        ->all();
-                })
-                ->unique()
-                ->values()
-                ->all())
+                return $teacherNames->unique()->values()->all();
+            })
             ->all();
     }
 

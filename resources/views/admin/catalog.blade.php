@@ -354,8 +354,16 @@
             @if($activeTab === 'flows')
             @php
                 $flowGroups = $groups->sortBy('course_year');
-                $equivalentSubjectIds = $subjects->groupBy(fn ($subject) => $subject->equivalenceSignature())
-                    ->flatMap(fn ($sameSubjects) => $sameSubjects->mapWithKeys(fn ($subject) => [$subject->id => $sameSubjects->pluck('id')->join(',')]));
+                $subjectsByName = $subjects->groupBy(fn ($subject) => $subject->equivalenceSignature());
+                $equivalentSubjectIds = $subjects->mapWithKeys(function ($subject) use ($subjectsByName) {
+                    $ids = $subjectsByName->get($subject->equivalenceSignature(), collect())
+                        ->pluck('id')
+                        ->merge($subject->equivalentSubjects->pluck('id'))
+                        ->unique()
+                        ->join(',');
+
+                    return [$subject->id => $ids];
+                });
             @endphp
             <section class="card">
                 <div class="section-head"><div><h2>Потоци по дисциплина</h2><p>Изберете дали потокът обединява лекции, упражнения или и двата вида занятия.</p></div><span class="pill">{{ $studentFlows->count() }}</span></div>
@@ -576,12 +584,23 @@
                     </div>
                 </details>
                 <div class="list three-columns" data-subject-list>
-                    <datalist id="subject-equivalence-keys">
-                        @foreach($subjects->pluck('equivalence_key')->filter()->unique() as $equivalenceKey)
-                            <option value="{{ $equivalenceKey }}"></option>
-                        @endforeach
-                    </datalist>
+                    <template id="equivalent-subject-row-template">
+                        <div class="equivalent-subject-row" data-equivalent-subject-row>
+                            <select name="equivalent_subject_ids[]" data-equivalent-subject-select aria-label="Еквивалентна дисциплина">
+                                <option value="">Изберете дисциплина</option>
+                                @foreach($allSubjects as $equivalentSubject)
+                                    <option value="{{ $equivalentSubject->id }}">{{ $equivalentSubject->code }} · {{ $equivalentSubject->name }}</option>
+                                @endforeach
+                            </select>
+                            <button class="button" type="button" data-equivalent-subject-remove>Премахни</button>
+                        </div>
+                    </template>
                     @forelse($subjects as $subject)
+                        @php
+                            $selectedEquivalentSubjectIds = old('editor_id') === 'subject-'.$subject->id
+                                ? old('equivalent_subject_ids', [])
+                                : $subject->equivalentSubjects->modelKeys();
+                        @endphp
                         <article class="item editor-record" id="subject-{{ $subject->id }}" data-subject-filter="{{ mb_strtolower($subject->name.' '.$subject->code, 'UTF-8') }}">
                             <div class="record-summary">
                                 <span class="row-head"><strong>{{ $subject->name }}</strong><span class="muted">{{ $subject->code }}</span></span>
@@ -596,8 +615,26 @@
                                     <p class="help span">АЗ, лекциите, упражненията, самоподготовката и формата на контрол се редактират във версията на учебния план.</p>
                                     <label>Код<input name="code" value="{{ old('code', $subject->code) }}"></label>
                                     <label>Наименование<input name="name" value="{{ old('name', $subject->name) }}" required></label>
-                                    <label class="span">Еднаква дисциплина (група за поток)<input name="equivalence_key" value="{{ old('equivalence_key', $subject->equivalence_key) }}" maxlength="255" list="subject-equivalence-keys" placeholder="Напр. История на изобразителното изкуство"></label>
-                                    <p class="help span">Дисциплини с еднакво съдържание в този ред могат да влизат в един общ поток, макар да са с различни имена.</p>
+                                    <div class="span equivalent-subject-picker" data-equivalent-subject-picker data-subject-id="{{ $subject->id }}">
+                                        <strong>Еднакви дисциплини</strong>
+                                        <p class="help">Изберете една или повече съществуващи дисциплини, които могат да влизат в общ поток.</p>
+                                        <div class="equivalent-subject-rows" data-equivalent-subject-rows>
+                                            @foreach($selectedEquivalentSubjectIds as $selectedEquivalentSubjectId)
+                                                <div class="equivalent-subject-row" data-equivalent-subject-row>
+                                                    <select name="equivalent_subject_ids[]" data-equivalent-subject-select aria-label="Еквивалентна дисциплина">
+                                                        <option value="">Изберете дисциплина</option>
+                                                        @foreach($allSubjects as $equivalentSubject)
+                                                            @if($equivalentSubject->id !== $subject->id)
+                                                                <option value="{{ $equivalentSubject->id }}" @selected((string) $selectedEquivalentSubjectId === (string) $equivalentSubject->id)>{{ $equivalentSubject->code }} · {{ $equivalentSubject->name }}</option>
+                                                            @endif
+                                                        @endforeach
+                                                    </select>
+                                                    <button class="button" type="button" data-equivalent-subject-remove>Премахни</button>
+                                                </div>
+                                            @endforeach
+                                        </div>
+                                        <button class="button" type="button" data-equivalent-subject-add>+ Добави дисциплина</button>
+                                    </div>
                                     <button class="button" type="submit">Запази</button>
                                 </form>
                                 <details class="subject-plan-inclusions">
@@ -774,9 +811,53 @@
         .flow-group-option-content strong { font-size:13px; }
         .flow-group-details { color:var(--muted); font-size:12px; line-height:1.4; }
         .flow-group-option.flow-group-hidden { display:none; }
+        .equivalent-subject-picker { display:grid; gap:8px; }
+        .equivalent-subject-picker > strong { font-size:13px; }
+        .equivalent-subject-rows { display:grid; gap:8px; }
+        .equivalent-subject-row { display:flex; gap:8px; align-items:center; }
+        .equivalent-subject-row select { flex:1; min-width:0; min-height:36px; border:1px solid var(--line); border-radius:8px; background:#fff; }
         @media(max-width:520px) { .catalog-list-tools { align-items:stretch; flex-direction:column; } }
     </style>
     <script>
+        const equivalentSubjectRowTemplate = document.getElementById('equivalent-subject-row-template');
+        document.querySelectorAll('[data-equivalent-subject-picker]').forEach((picker) => {
+            const rows = picker.querySelector('[data-equivalent-subject-rows]');
+            const updateOptions = () => {
+                const selects = Array.from(rows.querySelectorAll('[data-equivalent-subject-select]'));
+                const selectedIds = new Set(selects.map((select) => select.value).filter(Boolean));
+
+                selects.forEach((select) => {
+                    Array.from(select.options).forEach((option) => {
+                        option.disabled = option.value !== ''
+                            && (option.value === picker.dataset.subjectId
+                                || (selectedIds.has(option.value) && option.value !== select.value));
+                    });
+                });
+            };
+
+            picker.addEventListener('click', (event) => {
+                if (event.target.closest('[data-equivalent-subject-add]')) {
+                    rows.append(equivalentSubjectRowTemplate.content.cloneNode(true));
+                    updateOptions();
+                }
+                if (event.target.closest('[data-equivalent-subject-remove]')) {
+                    event.target.closest('[data-equivalent-subject-row]').remove();
+                    updateOptions();
+                }
+            });
+            picker.addEventListener('change', (event) => {
+                if (event.target.matches('[data-equivalent-subject-select]')) {
+                    updateOptions();
+                }
+            });
+            picker.closest('form').addEventListener('submit', () => {
+                rows.querySelectorAll('[data-equivalent-subject-select]').forEach((select) => {
+                    select.disabled = select.value === '';
+                });
+            });
+            updateOptions();
+        });
+
         const selectAllGroups = document.getElementById('select-all-groups');
         if (selectAllGroups) {
             const groupCheckboxes = Array.from(document.querySelectorAll('.group-select-checkbox'));

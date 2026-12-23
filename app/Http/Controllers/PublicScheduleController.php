@@ -163,7 +163,7 @@ class PublicScheduleController extends Controller
             $scheduleByWeek[$entry->cycle_week][$entry->weekday_no][$part][] = $entry;
         }
         $schedule = $scheduleByWeek[$cycleWeek] ?? [];
-        $teacherNamesBySubject = $entries->whereNotNull('subject_id')
+        $teacherNamesBySubject = $allCycleEntries->whereNotNull('subject_id')
             ->filter(fn (TimetableEntry $entry): bool => in_array($entry->coverage_type, [
                 'lecture', 'Лекции', 'лекции', 'Лекция', 'лекция',
                 'exercise', 'Упражнения', 'упражнения', 'Упражнение', 'упражнение',
@@ -171,26 +171,30 @@ class PublicScheduleController extends Controller
             ->groupBy(fn (TimetableEntry $entry): string => ($entry->student_flow_id !== null
                 ? 'flow:'.$entry->student_flow_id
                 : 'group:'.$entry->group_id).':'.$entry->subject_id)
-            ->map(fn (Collection $subjectEntries): array => $subjectEntries
-                ->groupBy(fn (TimetableEntry $entry): string => in_array($entry->coverage_type, [
-                    'lecture', 'Лекции', 'лекции', 'Лекция', 'лекция',
-                ], true) ? 'lecture' : 'exercise')
-                ->flatMap(function (Collection $componentEntries, string $coverageType): array {
-                    $prefix = match ($coverageType) {
-                        'lecture' => 'Лекции: ',
-                        'exercise' => 'Упражнения: ',
-                        default => '',
-                    };
-
-                    return $componentEntries->pluck('teacher')
+            ->map(function (Collection $subjectEntries): array {
+                $teachersByType = collect(['lecture', 'exercise'])
+                    ->mapWithKeys(fn (string $coverageType): array => [$coverageType => $subjectEntries
+                        ->filter(fn (TimetableEntry $entry): bool => in_array($entry->coverage_type, $coverageType === 'lecture'
+                            ? ['lecture', 'Лекции', 'лекции', 'Лекция', 'лекция']
+                            : ['exercise', 'Упражнения', 'упражнения', 'Упражнение', 'упражнение'], true))
+                        ->pluck('teacher')
                         ->filter()
                         ->unique('id')
-                        ->map(fn (Teacher $teacher): string => $prefix.$teacher->scheduleName())
-                        ->all();
-                })
-                ->unique()
-                ->values()
-                ->all())
+                        ->keyBy('id')]);
+                $lectureTeachers = $teachersByType->get('lecture', collect());
+                $exerciseTeachers = $teachersByType->get('exercise', collect());
+
+                return $lectureTeachers
+                    ->map(fn (Teacher $teacher): string => ($exerciseTeachers->has($teacher->id)
+                        ? 'Лекции и упражнения: '
+                        : 'Лекции: ').$teacher->scheduleName())
+                    ->merge($exerciseTeachers
+                        ->reject(fn (Teacher $teacher): bool => $lectureTeachers->has($teacher->id))
+                        ->map(fn (Teacher $teacher): string => 'Упражнения: '.$teacher->scheduleName()))
+                    ->unique()
+                    ->values()
+                    ->all();
+            })
             ->all();
 
         return view('schedules.public', [

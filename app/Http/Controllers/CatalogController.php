@@ -57,6 +57,7 @@ class CatalogController extends Controller
             ->with([
                 'curriculumSubjects.curriculumVersion.specialty',
                 'curriculumSubjects.subject',
+                'equivalentSubjects',
             ])
             ->withCount('curriculumSubjects');
         if ($subjectTeacherId > 0) {
@@ -113,6 +114,7 @@ class CatalogController extends Controller
                 ->orderBy('group_name')
                 ->get(),
             'subjects' => $subjectsQuery->get(),
+            'allSubjects' => Subject::query()->orderBy('name')->get(['id', 'code', 'name']),
             'subjectFilterTeachers' => Teacher::orderForSelection(Teacher::query()->get()),
             'teachers' => Teacher::orderForSelection($teachersQuery->get()),
             'rooms' => Room::query()->orderBy('name')->get(),
@@ -560,6 +562,8 @@ class CatalogController extends Controller
 
     public function updateCurriculumSubject(Request $request, CurriculumSubject $curriculumSubject): RedirectResponse
     {
+        $returnToSchedule = $request->boolean('return_to_schedule');
+        $scheduleContextRequired = Rule::requiredIf($returnToSchedule);
         $data = $request->validate([
             'course_year' => ['required', 'integer', 'between:1,6'],
             'semester_no' => ['required', 'integer', 'between:1,12'],
@@ -569,7 +573,46 @@ class CatalogController extends Controller
             'exercise_hours' => ['nullable', 'integer', 'between:0,1000'],
             'self_study_hours' => ['nullable', 'integer', 'between:0,1000'],
             'control_type' => ['nullable', Rule::in(['И', 'ТО', 'П'])],
+            'return_to_schedule' => ['sometimes', 'boolean'],
+            'schedule_group_id' => [$scheduleContextRequired, 'nullable', 'integer', 'exists:student_groups,id'],
+            'schedule_academic_year' => [$scheduleContextRequired, 'nullable', 'string', 'max:20'],
+            'schedule_semester_type' => [$scheduleContextRequired, 'nullable', Rule::in(['winter', 'summer'])],
+            'schedule_course_year' => [$scheduleContextRequired, 'nullable', 'integer', 'between:1,4'],
+            'schedule_cycle_week' => [$scheduleContextRequired, 'nullable', 'integer', 'between:1,3'],
+            'schedule_week_view' => [$scheduleContextRequired, 'nullable', Rule::in(['cycle', '1', '2', '3'])],
+            'schedule_card_view' => [$scheduleContextRequired, 'nullable', Rule::in(['compact', 'public', 'standard', 'detailed'])],
         ]);
+        $scheduleParameters = null;
+        if ($returnToSchedule) {
+            $scheduleGroup = StudentGroup::query()->findOrFail((int) $data['schedule_group_id']);
+            $expectedSemesterNo = $scheduleGroup->course_year * 2 - ($data['schedule_semester_type'] === 'winter' ? 1 : 0);
+            abort_unless(
+                (int) $scheduleGroup->curriculum_version_id === (int) $curriculumSubject->curriculum_version_id
+                    && (int) $scheduleGroup->course_year === (int) $curriculumSubject->course_year
+                    && (int) $data['schedule_course_year'] === (int) $scheduleGroup->course_year
+                    && (int) $curriculumSubject->semester_no === $expectedSemesterNo,
+                404,
+            );
+            $scheduleParameters = [
+                'group_id' => $scheduleGroup->id,
+                'academic_year' => $data['schedule_academic_year'],
+                'semester_type' => $data['schedule_semester_type'],
+                'course_year' => $scheduleGroup->course_year,
+                'cycle_week' => $data['schedule_cycle_week'],
+                'week_view' => $data['schedule_week_view'],
+                'card_view' => $data['schedule_card_view'],
+            ];
+        }
+        unset(
+            $data['return_to_schedule'],
+            $data['schedule_group_id'],
+            $data['schedule_academic_year'],
+            $data['schedule_semester_type'],
+            $data['schedule_course_year'],
+            $data['schedule_cycle_week'],
+            $data['schedule_week_view'],
+            $data['schedule_card_view'],
+        );
         $categoryChanged = $curriculumSubject->subject_category !== $data['subject_category'];
         $data['is_selected'] = match (true) {
             $data['subject_category'] === 'mandatory' => true,
@@ -577,6 +620,11 @@ class CatalogController extends Controller
             default => $curriculumSubject->is_selected,
         };
         $curriculumSubject->update($data);
+
+        if ($scheduleParameters !== null) {
+            return redirect()->route('schedules.index', $scheduleParameters)
+                ->with('status', 'Данните на дисциплината са обновени в учебния план. Натиснете „Провери разписанието“, за да синхронизирате часовете в пула.');
+        }
 
         return redirect()->route('catalog.curriculum-versions.show', $curriculumSubject->curriculum_version_id)
             ->with('status', 'Дисциплината е обновена в учебния план.');
@@ -688,9 +736,7 @@ class CatalogController extends Controller
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:50'],
             'name' => ['required', 'string', 'max:255'],
-            'equivalence_key' => ['nullable', 'string', 'max:255'],
         ]);
-        $data['equivalence_key'] = filled($data['equivalence_key'] ?? null) ? trim($data['equivalence_key']) : null;
 
         Subject::query()->create($data);
 
@@ -702,11 +748,23 @@ class CatalogController extends Controller
         $data = $request->validate([
             'code' => ['nullable', 'string', 'max:50'],
             'name' => ['required', 'string', 'max:255'],
-            'equivalence_key' => ['nullable', 'string', 'max:255'],
+            'equivalent_subject_ids' => ['nullable', 'array'],
+            'equivalent_subject_ids.*' => [
+                'required',
+                'integer',
+                'distinct',
+                Rule::exists('subjects', 'id'),
+                Rule::notIn([$subject->id]),
+            ],
         ]);
-        $data['equivalence_key'] = filled($data['equivalence_key'] ?? null) ? trim($data['equivalence_key']) : null;
 
-        $subject->update($data);
+        DB::transaction(function () use ($subject, $data): void {
+            $subject->update([
+                'code' => $data['code'] ?? null,
+                'name' => $data['name'],
+            ]);
+            $subject->syncEquivalentSubjects($data['equivalent_subject_ids'] ?? []);
+        });
 
         return $this->saved('Дисциплината е обновена.', 'subjects');
     }

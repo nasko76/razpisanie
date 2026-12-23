@@ -215,6 +215,16 @@
     color: #21613D;
 }
 
+select:not([multiple]):not([size]),
+select:not([multiple])[size="1"] {
+    appearance: none;
+    padding-right: 2.5rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none'%3E%3Cpath d='m6 8 4 4 4-4' stroke='%23647870' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.8'/%3E%3C/svg%3E");
+    background-position: right 0.65rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem;
+}
+
 .ui-table-wrap {
     min-width: 0;
     overflow-x: auto;

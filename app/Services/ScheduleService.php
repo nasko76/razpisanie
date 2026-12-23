@@ -52,6 +52,7 @@ class ScheduleService
     public function __construct(
         private ScheduleWorkloadCalculator $workloadCalculator,
         private ScheduleConflictReviewService $conflictReviewService,
+        private TeacherAssignmentResolver $teacherAssignmentResolver,
     ) {}
 
     public function teachingHours(string $startTime, string $endTime): int
@@ -1341,7 +1342,79 @@ class ScheduleService
                         ])
                         ->values();
                 }
-                $this->validateCoveragePlanLimits($candidate, $parts, (int) $candidate->cycle_week);
+                try {
+                    $this->validateCoveragePlanLimits($candidate, $parts, (int) $candidate->cycle_week);
+                } catch (ValidationException $exception) {
+                    $alternateCoverageType = match ($candidate->coverage_type) {
+                        'lecture' => 'exercise',
+                        'exercise' => 'lecture',
+                        default => null,
+                    };
+                    $flow = $candidate->student_flow_id === null
+                        ? null
+                        : StudentFlow::query()->find($candidate->student_flow_id);
+
+                    if (
+                        ! $wasInPool
+                        || $previousPoolReason !== 'auto'
+                        || array_key_exists('coverage_type', $data)
+                        || $alternateCoverageType === null
+                        || ($flow !== null && ! $flow->supportsCoverageType($alternateCoverageType))
+                        || ! $this->hasPlannedCoverageHours($candidate, $alternateCoverageType)
+                    ) {
+                        throw $exception;
+                    }
+
+                    $alternateParts = $parts->map(fn (array $part): array => $part['coverage_type'] === $candidate->coverage_type
+                        ? [...$part, 'coverage_type' => $alternateCoverageType]
+                        : $part);
+                    $this->validateCoveragePlanLimits($candidate, $alternateParts, (int) $candidate->cycle_week);
+
+                    $group = $candidate->group;
+                    if ($group === null) {
+                        throw $exception;
+                    }
+
+                    $candidate->coverage_type = $alternateCoverageType;
+                    $candidate->teacher_id = null;
+                    $candidate->setRelation('teacher', null);
+                    $this->teacherAssignmentResolver->resolveForGroup(
+                        collect([$candidate]),
+                        $group,
+                        $candidate->academic_year,
+                        $candidate->semester_type,
+                    );
+                    if ($candidate->teacher_id === null) {
+                        throw ValidationException::withMessages([
+                            'teacher_id' => 'Няма зададен преподавател за този вид занятие.',
+                        ]);
+                    }
+
+                    if ($entry->coverage_allocation_id !== null) {
+                        $allocationEntries = TimetableEntry::query()
+                            ->where('coverage_allocation_id', $entry->coverage_allocation_id)
+                            ->where('academic_year', $entry->academic_year)
+                            ->where('semester_type', $entry->semester_type)
+                            ->where('coverage_type', $previousCoverageType)
+                            ->lockForUpdate()
+                            ->get();
+                        if ($allocationEntries->isEmpty()) {
+                            throw ValidationException::withMessages([
+                                'schedule' => 'Частите на блока не бяха намерени. Презаредете разписанието.',
+                            ]);
+                        }
+
+                        foreach ($allocationEntries as $allocationEntry) {
+                            $allocationEntry->update([
+                                'coverage_type' => $alternateCoverageType,
+                                'teacher_id' => $candidate->teacher_id,
+                            ]);
+                        }
+                    }
+
+                    $changes['coverage_type'] = $candidate->coverage_type;
+                    $changes['teacher_id'] = $candidate->teacher_id;
+                }
             }
 
             if ($entry->coverage_allocation_id !== null) {
@@ -2558,6 +2631,42 @@ class ScheduleService
                 ]);
             }
         }
+    }
+
+    private function hasPlannedCoverageHours(TimetableEntry $entry, string $coverageType): bool
+    {
+        $flow = $entry->student_flow_id === null
+            ? null
+            : StudentFlow::query()->with('groups')->find($entry->student_flow_id);
+        $groups = $flow !== null
+            ? $flow->groups
+            : collect([$entry->group])->filter();
+        $hasCurriculumPlan = false;
+        $hourKey = $coverageType.'_hours';
+
+        foreach ($groups as $group) {
+            if ($group->curriculum_version_id === null) {
+                continue;
+            }
+
+            $curriculumSubject = CurriculumSubject::query()
+                ->where('curriculum_version_id', $group->curriculum_version_id)
+                ->where('course_year', $group->course_year)
+                ->where('subject_id', $entry->subject_id)
+                ->whereRaw('semester_no % 2 = ?', [$entry->semester_type === 'winter' ? 1 : 0])
+                ->where('is_selected', true)
+                ->first();
+            if ($curriculumSubject === null) {
+                continue;
+            }
+
+            $hasCurriculumPlan = true;
+            if ((int) ($curriculumSubject->hourValues()[$hourKey] ?? 0) < 1) {
+                return false;
+            }
+        }
+
+        return $hasCurriculumPlan;
     }
 
     private function isSameCoverageBlock(TimetableEntry $candidate, TimetableEntry $entry): bool

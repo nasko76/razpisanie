@@ -73,9 +73,10 @@
         .lesson-compact .lesson-hours { color: var(--green); font-weight: 750; }
         .lesson-badge { margin-top: 5px; }
         .flow-marker { display:inline-flex; align-items:center; gap:4px; margin-top:5px; padding:2px 6px; border:1px solid #8066B4; border-radius:999px; background:#F7F2FF; color:#563992; font-size:9px; font-weight:800; }
-        .pool-allocation-editor { margin-top: 6px; padding: 5px; border: 1px solid #F0D8D4; border-radius: 8px; background: #FFF9F8; }
-        .pool-allocation-editor > summary { color: #9B382C; }
-        .pool-allocation-editor .edit-form { margin-top: 6px; }
+        .pool-subject-edit-trigger { width: 100%; margin-top: 8px; }
+        .curriculum-subject-editor-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .curriculum-subject-editor-form label { margin: 0; }
+        .curriculum-subject-editor-form .span { grid-column: 1 / -1; }
         .editor-issues { margin: 8px 0; padding: 7px 10px; border: 1px solid #F0D8D4; border-radius: 8px; background: #FFF9F8; color: #9B382C; font-size: 10px; }
         .editor-issues ul { margin: 6px 0; padding: 0; list-style: none; }
         .editor-issues li + li { border-top: 1px solid #F0D8D4; }
@@ -105,13 +106,20 @@
         .lesson-editor-actions form { margin: 0 auto 0 0; }
         .lesson-editor-actions .pool-action { color: #a33; }
         .lesson-editor-dialog .edit-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .lesson-editor-dialog .editor-time-range { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
         .lesson-editor-dialog .edit-form label.span,
         .lesson-editor-dialog .allocation-summary,
         .lesson-editor-dialog .allocation-error,
         .lesson-editor-dialog .edit-form > button { grid-column: 1 / -1; }
-        .lesson-editor-dialog .edit-form [data-coverage-teacher-field][hidden] { display: none !important; }
+        .lesson-editor-dialog [data-coverage-teacher-field][hidden] { display: none !important; }
         .lesson-editor-dialog .edit-form textarea { min-height: 66px; padding: 7px; }
         .lesson-editor-dialog .lesson-special-details { display: grid; gap: 3px; margin: 0 0 12px; padding: 10px; border-radius: 8px; background: #f6f8f6; }
+        .allocation-fields-group { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: #FBFCFB; }
+        .allocation-fields-group > strong { font-size: 11px; }
+        .allocation-fields-group label { margin: 0; font-size: 10px; }
+        .coverage-hours-grid, .coverage-teacher-grid { display: grid; gap: 8px; }
+        .coverage-hours-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .coverage-teacher-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .locked { color: var(--orange); font-size: 10px; font-weight: 750; }
         details { margin-top: 7px; }
         .edit-form { display: grid; gap: 7px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #dfe9e2; }
@@ -152,6 +160,11 @@
         .pool-balance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 7px; padding-top: 6px; border-top: 1px solid #E1E9E4; }
         .pool-balance span { color: var(--muted); font-size: 9px; }
         .pool-balance strong { display: block; color: var(--ink); font-size: 10px; }
+        .pool-coverage-table { width: 100%; min-width: 0; margin-top: 7px; border-collapse: collapse; border-spacing: 0; table-layout: auto; font-size: 9px; }
+        .pool-coverage-table th { width: auto; padding: 3px 4px; color: var(--muted); font-size: 8px; text-align: right; text-transform: none; letter-spacing: 0; }
+        .pool-coverage-table th:first-child { text-align: left; }
+        .pool-coverage-table td { padding: 3px 4px; border-top: 1px solid #E1E9E4; color: var(--muted); font-size: 9px; text-align: right; white-space: nowrap; }
+        .pool-coverage-table td:first-child { font-weight: 650; text-align: left; }
         .pool-cycle { margin-top: 4px; color: var(--muted); font-size: 9px; }
         .readiness { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; padding: 9px 14px; border-bottom: 1px solid var(--line); background: #FBFCFB; }
         .readiness-item { min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
@@ -212,6 +225,9 @@
             .pool-filters { grid-template-columns: minmax(0, 1fr); }
             .pool-filters .pool-search { grid-column: 1; }
             .lesson-editor-dialog .edit-form { grid-template-columns: minmax(0, 1fr); }
+            .coverage-hours-grid, .coverage-teacher-grid { grid-template-columns: minmax(0, 1fr); }
+            .curriculum-subject-editor-form { grid-template-columns: minmax(0, 1fr); }
+            .curriculum-subject-editor-form .span { grid-column: 1; }
         }
         @media print {
             body { background: white; }
@@ -614,7 +630,7 @@
                                                             <span class="lesson-meta">
                                                                 @if($subjectTeacherNames !== []){{ implode(', ', $subjectTeacherNames) }}@endif
                                                             </span>
-                                                            @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $entry->studentFlow->name }}</span>@endif
+                                                            @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $flowDisplayNames[$entry->student_flow_id] ?? $entry->studentFlow->name }}</span>@endif
                                                             @if($entry->occurs_on)<span class="lesson-meta">Еднократно занятие · {{ $entry->occurs_on->format('d.m.Y') }}</span>@endif
                                                             @if($entry->note)<span class="lesson-meta">{{ $entry->note }}</span>@endif
                                                         @else
@@ -626,7 +642,7 @@
                                                                 </div>
                                                             @endif
                                                             @if($entry->studentFlow)
-                                                                <span class="flow-marker">↔ ОБЩ ПОТОК · {{ $entry->studentFlow->name }}</span>
+                                                                <span class="flow-marker">↔ ОБЩ ПОТОК · {{ $flowDisplayNames[$entry->student_flow_id] ?? $entry->studentFlow->name }}</span>
                                                             @endif
                                                         @if($pendingConflicts)
                                                             <x-ui.status variant="conflict" class="lesson-badge">Конфликт · {{ $pendingConflicts }}</x-ui.status>
@@ -693,12 +709,16 @@
                                                                 <div class="lesson-special-details">
                                                                     <span class="lesson-meta">{{ substr($displayStartTime, 0, 5) }}–{{ substr($displayEndTime, 0, 5) }} · {{ $displayDurationHours }} учебни часа</span>
                                                                     <span class="lesson-meta">{{ $entry->room?->name ?? 'Без зала' }} · {{ $subjectTeacherNames === [] ? 'Преподавател не е зададен' : implode(', ', $subjectTeacherNames) }}</span>
-                                                                    @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $entry->studentFlow->name }}</span>@endif
+                                                                    @if($entry->studentFlow)<span class="lesson-meta">Общ поток: {{ $flowDisplayNames[$entry->student_flow_id] ?? $entry->studentFlow->name }}</span>@endif
                                                                     @if($entry->occurs_on)<span class="lesson-meta">Еднократно занятие · {{ $entry->occurs_on->format('d.m.Y') }}</span>@endif
                                                                     @if($entry->note)<span class="lesson-meta">Бележка: {{ $entry->note }}</span>@endif
                                                                 </div>
                                                                 @unless($isHistoricalAcademicYear)
                                                                 <div class="edit-form">
+                                                                    <div class="editor-time-range">
+                                                                        <label>Начален час<input type="time" lang="en-GB" name="start_time" value="{{ $editorValue('start_time', substr($displayStartTime, 0, 5)) }}" required></label>
+                                                                        <label>Краен час<input type="time" lang="en-GB" name="end_time" value="{{ $editorValue('end_time', substr($displayEndTime, 0, 5)) }}" required></label>
+                                                                    </div>
                                                                     <label>Ден
                                                                         <select name="weekday_no" required>
                                                                             @foreach($weekdays as $weekdayNo => $weekdayName)
@@ -706,8 +726,6 @@
                                                                             @endforeach
                                                                         </select>
                                                                     </label>
-                                                                    <label>Начален час<input type="time" lang="en-GB" name="start_time" value="{{ $editorValue('start_time', substr($displayStartTime, 0, 5)) }}" required></label>
-                                                                    <label>Краен час<input type="time" lang="en-GB" name="end_time" value="{{ $editorValue('end_time', substr($displayEndTime, 0, 5)) }}" required></label>
                                                                     <label>Общо учебни часове<input type="number" name="duration_hours" min="1" max="16" step="1" value="{{ $editorValue('duration_hours', $displayDurationHours) }}" required></label>
                                                                     <label>Еднократна дата<input type="date" name="occurs_on" value="{{ $editorValue('occurs_on', $entry->occurs_on?->format('Y-m-d')) }}"></label>
                                                                     <label>Свободно име<input name="custom_subject_name" value="{{ $editorValue('custom_subject_name', $entry->custom_subject_name) }}" maxlength="255"></label>
@@ -736,65 +754,73 @@
                                                                     </label>
                                                                 </div>
                                                                 <section class="daily-allocation-editor" style="margin-top:12px">
-                                                                    <h4 style="margin:0 0 8px;font-size:12px">Часове в този блок</h4>
-                                                                    <div class="edit-form">
-                                                                        <label>Лекции
-                                                                            <input type="text" inputmode="numeric" pattern="[0-9]*" name="lecture_hours" min="0" max="{{ $allocationMaxLectureHours }}" value="{{ $editorValue('lecture_hours', $allocationHoursByType['lecture']) }}" required>
-                                                                        </label>
-                                                                        <label>Упражнения
-                                                                            <input type="text" inputmode="numeric" pattern="[0-9]*" name="exercise_hours" min="0" max="{{ $allocationMaxExerciseHours }}" value="{{ $editorValue('exercise_hours', $allocationHoursByType['exercise']) }}" required>
-                                                                        </label>
-                                                                        <label>Самоподготовка
-                                                                            <input type="text" inputmode="numeric" pattern="[0-9]*" name="self_study_hours" min="0" max="{{ $allocationTotalHours }}" value="{{ $editorValue('self_study_hours', $allocationHoursByType['self_study']) }}" required>
-                                                                        </label>
-                                                                        <label data-coverage-teacher-field="lecture" @if($allocationHoursByType['lecture'] === 0) hidden @endif>Преподавател по лекции
-                                                                            <select name="lecture_teacher_id">
-                                                                                <x-ui.teacher-options :teachers="$teachers" :selected-teacher-id="$editorValue('lecture_teacher_id', $allocationLectureTeacherId)" blank-label="Не е зададен" />
-                                                                            </select>
-                                                                        </label>
-                                                                        <label data-coverage-teacher-field="exercise" @if($allocationHoursByType['exercise'] === 0) hidden @endif>Преподавател по упражнения
-                                                                            <select name="exercise_teacher_id">
-                                                                                <x-ui.teacher-options :teachers="$teachers" :selected-teacher-id="$editorValue('exercise_teacher_id', $allocationExerciseTeacherId)" blank-label="Не е зададен" />
-                                                                            </select>
-                                                                        </label>
-                                                                        @if($subjectWorkloadBalance)
-                                                                            <div
-                                                                                class="allocation-summary"
-                                                                                data-allocation-summary
-                                                                                data-plan-lecture="{{ $subjectWorkloadBalance['lecture'] }}"
-                                                                                data-plan-exercise="{{ $subjectWorkloadBalance['exercise'] }}"
-                                                                                data-plan-self-study="{{ $subjectWorkloadBalance['self_study'] }}"
-                                                                                data-scheduled-lecture="{{ $subjectWorkloadBalance['lecture_scheduled'] }}"
-                                                                                data-scheduled-exercise="{{ $subjectWorkloadBalance['exercise_scheduled'] }}"
-                                                                                data-scheduled-self-study="{{ $subjectWorkloadBalance['self_study_scheduled'] }}"
-                                                                                data-current-lecture="{{ $allocationHoursByType['lecture'] }}"
-                                                                                data-current-exercise="{{ $allocationHoursByType['exercise'] }}"
-                                                                                data-current-self-study="{{ $allocationHoursByType['self_study'] }}"
-                                                                                data-occurrences="{{ $allocationOccurrences }}"
-                                                                                data-cycle-occurrences="{{ $academicTerm?->cycleOccurrences((int) $entry->cycle_week) ?? 5 }}"
-                                                                                data-duration="{{ $allocationTotalHours }}"
-                                                                                data-is-pool="0"
-                                                                            >
-                                                                                <span data-summary-lecture>Лекции: по план {{ $subjectWorkloadBalance['lecture'] }} ч. · в графика за целия семестър {{ $formatAllocationHours($subjectWorkloadBalance['lecture_scheduled']) }} ч. · остават {{ $formatAllocationHours($subjectWorkloadBalance['lecture_remaining']) }} ч.</span>
-                                                                                <span data-summary-exercise>Упражнения: по план {{ $subjectWorkloadBalance['exercise'] }} ч. · в графика за целия семестър {{ $formatAllocationHours($subjectWorkloadBalance['exercise_scheduled']) }} ч. · остават {{ $formatAllocationHours($subjectWorkloadBalance['exercise_remaining']) }} ч.</span>
-                                                                                <span data-summary-self-study>Самоподготовка: по план {{ $subjectWorkloadBalance['self_study'] }} ч. · в графика за целия семестър {{ $formatAllocationHours($subjectWorkloadBalance['self_study_scheduled']) }} ч.</span>
-                                                                                <div class="allocation-placement-list" data-scheduled-placement-details>
-                                                                                    <strong>Текущи блокове в графика (всички седмици):</strong>
-                                                                                    @foreach($coveragePlacementDetails as $coverageType => $placements)
-                                                                                        <span class="allocation-placement-row">
-                                                                                            {{ $coveragePlacementLabels[$coverageType] }}:
-                                                                                            @forelse($placements as $placement)
-                                                                                                {{ $placement['location'] }}, {{ $placement['start'] }}–{{ $placement['end'] }} ({{ $placement['hours_per_occurrence'] }} ч. × {{ $placement['occurrences'] }} занятия = {{ $formatAllocationHours($placement['semester_hours']) }} ч. за семестъра)@if(!$loop->last); @endif
-                                                                                            @empty
-                                                                                                няма поставени блокове
-                                                                                            @endforelse
-                                                                                        </span>
-                                                                                    @endforeach
-                                                                                </div>
-                                                                            </div>
-                                                                        @endif
-                                                                        <p class="allocation-error" data-allocation-error role="alert" hidden></p>
+                                                                    <h4 style="margin:0 0 8px;font-size:12px">Разпределение в този блок</h4>
+                                                                    <div class="allocation-fields-group">
+                                                                        <strong>Часове по вид</strong>
+                                                                        <div class="coverage-hours-grid">
+                                                                            <label>Лекции
+                                                                                <input type="text" inputmode="numeric" pattern="[0-9]*" name="lecture_hours" min="0" max="{{ $allocationMaxLectureHours }}" value="{{ $editorValue('lecture_hours', $allocationHoursByType['lecture']) }}" required>
+                                                                            </label>
+                                                                            <label>Упражнения
+                                                                                <input type="text" inputmode="numeric" pattern="[0-9]*" name="exercise_hours" min="0" max="{{ $allocationMaxExerciseHours }}" value="{{ $editorValue('exercise_hours', $allocationHoursByType['exercise']) }}" required>
+                                                                            </label>
+                                                                            <label>Самоподготовка
+                                                                                <input type="text" inputmode="numeric" pattern="[0-9]*" name="self_study_hours" min="0" max="{{ $allocationTotalHours }}" value="{{ $editorValue('self_study_hours', $allocationHoursByType['self_study']) }}" required>
+                                                                            </label>
+                                                                        </div>
                                                                     </div>
+                                                                    <div class="allocation-fields-group" style="margin-top:8px">
+                                                                        <strong>Преподаватели по вид занятие</strong>
+                                                                        <div class="coverage-teacher-grid">
+                                                                            <label data-coverage-teacher-field="lecture" @if($allocationHoursByType['lecture'] === 0) hidden @endif>Преподавател по лекции
+                                                                                <select name="lecture_teacher_id">
+                                                                                    <x-ui.teacher-options :teachers="$teachers" :selected-teacher-id="$editorValue('lecture_teacher_id', $allocationLectureTeacherId)" blank-label="Не е зададен" />
+                                                                                </select>
+                                                                            </label>
+                                                                            <label data-coverage-teacher-field="exercise" @if($allocationHoursByType['exercise'] === 0) hidden @endif>Преподавател по упражнения
+                                                                                <select name="exercise_teacher_id">
+                                                                                    <x-ui.teacher-options :teachers="$teachers" :selected-teacher-id="$editorValue('exercise_teacher_id', $allocationExerciseTeacherId)" blank-label="Не е зададен" />
+                                                                                </select>
+                                                                            </label>
+                                                                        </div>
+                                                                    </div>
+                                                                    @if($subjectWorkloadBalance)
+                                                                        <div
+                                                                            class="allocation-summary"
+                                                                            data-allocation-summary
+                                                                            data-plan-lecture="{{ $subjectWorkloadBalance['lecture'] }}"
+                                                                            data-plan-exercise="{{ $subjectWorkloadBalance['exercise'] }}"
+                                                                            data-plan-self-study="{{ $subjectWorkloadBalance['self_study'] }}"
+                                                                            data-scheduled-lecture="{{ $subjectWorkloadBalance['lecture_scheduled'] }}"
+                                                                            data-scheduled-exercise="{{ $subjectWorkloadBalance['exercise_scheduled'] }}"
+                                                                            data-scheduled-self-study="{{ $subjectWorkloadBalance['self_study_scheduled'] }}"
+                                                                            data-current-lecture="{{ $allocationHoursByType['lecture'] }}"
+                                                                            data-current-exercise="{{ $allocationHoursByType['exercise'] }}"
+                                                                            data-current-self-study="{{ $allocationHoursByType['self_study'] }}"
+                                                                            data-occurrences="{{ $allocationOccurrences }}"
+                                                                            data-cycle-occurrences="{{ $academicTerm?->cycleOccurrences((int) $entry->cycle_week) ?? 5 }}"
+                                                                            data-duration="{{ $allocationTotalHours }}"
+                                                                            data-is-pool="0"
+                                                                        >
+                                                                            <span data-summary-lecture>Лекции: по план {{ $subjectWorkloadBalance['lecture'] }} ч. · в графика за целия семестър {{ $formatAllocationHours($subjectWorkloadBalance['lecture_scheduled']) }} ч. · остават {{ $formatAllocationHours($subjectWorkloadBalance['lecture_remaining']) }} ч.</span>
+                                                                            <span data-summary-exercise>Упражнения: по план {{ $subjectWorkloadBalance['exercise'] }} ч. · в графика за целия семестър {{ $formatAllocationHours($subjectWorkloadBalance['exercise_scheduled']) }} ч. · остават {{ $formatAllocationHours($subjectWorkloadBalance['exercise_remaining']) }} ч.</span>
+                                                                            <span data-summary-self-study>Самоподготовка: по план {{ $subjectWorkloadBalance['self_study'] }} ч. · в графика за целия семестър {{ $formatAllocationHours($subjectWorkloadBalance['self_study_scheduled']) }} ч.</span>
+                                                                            <div class="allocation-placement-list" data-scheduled-placement-details>
+                                                                                <strong>Текущи блокове в графика (всички седмици):</strong>
+                                                                                @foreach($coveragePlacementDetails as $coverageType => $placements)
+                                                                                    <span class="allocation-placement-row">
+                                                                                        {{ $coveragePlacementLabels[$coverageType] }}:
+                                                                                        @forelse($placements as $placement)
+                                                                                            {{ $placement['location'] }}, {{ $placement['start'] }}–{{ $placement['end'] }} ({{ $placement['hours_per_occurrence'] }} ч. × {{ $placement['occurrences'] }} занятия = {{ $formatAllocationHours($placement['semester_hours']) }} ч. за семестъра)@if(!$loop->last); @endif
+                                                                                        @empty
+                                                                                            няма поставени блокове
+                                                                                        @endforelse
+                                                                                    </span>
+                                                                                @endforeach
+                                                                            </div>
+                                                                        </div>
+                                                                    @endif
+                                                                    <p class="allocation-error" data-allocation-error role="alert" hidden></p>
                                                                 </section>
                                                                 @if($entry->room)
                                                                     <div class="edit-form">
@@ -1086,7 +1112,7 @@
                                     <span class="lesson-hours">В пула: {{ $formatPoolHours($poolGroup->pool_hours) }} ч.</span>
                                     <span>{{ $poolGroup->cycle_hours }} ч./цикъл</span>
                                 </span>
-                                @if($entry->studentFlow)<span class="flow-marker">↔ ОБЩ ПОТОК · {{ $entry->studentFlow->name }}</span>@endif
+                                @if($entry->studentFlow)<span class="flow-marker">↔ ОБЩ ПОТОК · {{ $flowDisplayNames[$entry->student_flow_id] ?? $entry->studentFlow->name }}</span>@endif
                                 @if($poolGroup->coverage_types->isNotEmpty())
                                     <span class="lesson-meta">{{ $poolGroup->coverage_types->join(' и ') }}@if($poolGroup->teachers->isNotEmpty()) · {{ $poolGroup->teachers->join(', ') }}@endif</span>
                                 @endif
@@ -1096,6 +1122,36 @@
                                         <span>Поставени<strong>{{ $formatPoolHours((float) $poolBalance['scheduled']) }} ч.</strong></span>
                                         <span>Остават<strong>{{ $formatPoolHours((float) $poolBalance['remaining']) }} ч.</strong></span>
                                     </div>
+                                    <table class="pool-coverage-table" aria-label="Семестриални часове по вид занятие">
+                                        <thead>
+                                            <tr>
+                                                <th scope="col">Вид</th>
+                                                <th scope="col">По план</th>
+                                                <th scope="col">Поставени</th>
+                                                <th scope="col">Остават</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr>
+                                                <td>Лекции</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['lecture']) }} ч.</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['lecture_scheduled']) }} ч.</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['lecture_remaining']) }} ч.</td>
+                                            </tr>
+                                            <tr>
+                                                <td>Упражнения</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['exercise']) }} ч.</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['exercise_scheduled']) }} ч.</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['exercise_remaining']) }} ч.</td>
+                                            </tr>
+                                            <tr>
+                                                <td>Самоподготовка</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['self_study']) }} ч.</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['self_study_scheduled']) }} ч.</td>
+                                                <td>{{ $formatPoolHours((float) $poolBalance['self_study_remaining']) }} ч.</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
                                 @endif
                                 <span class="lesson-meta remaining-hours">В пула: {{ $formatPoolHours($poolGroup->pool_hours) }} уч. ч.</span>
                                 <span class="pool-cycle">
@@ -1105,109 +1161,64 @@
                                 <span class="lesson-meta">
                                     {{ $poolGroup->block_count }} блока{{ $poolGroup->all_standard_blocks ? ' по 4 ч.' : '' }} · {{ $poolGroup->has_manual_blocks ? 'включва ръчно върнати занятия' : 'подготвено по учебния план' }}</span>
                                 @unless($isHistoricalAcademicYear)
-                                    @unless($entry->locked)
-                                        <details class="pool-allocation-editor">
-                                            <summary>Настрой часовете за този блок</summary>
-                                            @php
-                                                $poolAllocationHoursByType = $entry->display_coverage_hours;
-                                                if (array_sum($poolAllocationHoursByType) === 0) {
-                                                    $poolAllocationHoursByType[$poolAllocationCoverageType] = (int) $entry->display_duration_hours;
-                                                }
-                                                $poolLectureTeacherId = $entry->blockEntries->first(fn ($part) => $normalizeCoverageType($part->coverage_type) === 'lecture')?->teacher_id;
-                                                $poolExerciseTeacherId = $entry->blockEntries->first(fn ($part) => $normalizeCoverageType($part->coverage_type) === 'exercise')?->teacher_id;
-                                                $poolAllocationOccurrences = $entry->occurs_on !== null
-                                                    ? 1
-                                                    : ($academicTerm?->cycleOccurrences((int) $entry->cycle_week) ?? 5);
-                                                $poolAllocationMaxLectureHours = $poolBalance
-                                                    ? (int) floor(max(0, $poolBalance['lecture'] - $poolBalance['lecture_scheduled']) / max(1, $poolAllocationOccurrences))
-                                                    : (int) $entry->display_duration_hours;
-                                                $poolAllocationMaxExerciseHours = $poolBalance
-                                                    ? (int) floor(max(0, $poolBalance['exercise'] - $poolBalance['exercise_scheduled']) / max(1, $poolAllocationOccurrences))
-                                                    : (int) $entry->display_duration_hours;
-                                            @endphp
-                                            <form class="edit-form coverage-allocation-form" method="POST" action="{{ route('schedules.entries.allocate-pool', $entry) }}">
-                                                @csrf
-                                                <input type="hidden" name="group_id" value="{{ $selectedGroup->id }}">
-                                                <input type="hidden" name="academic_year" value="{{ $academicYear }}">
-                                                <input type="hidden" name="semester_type" value="{{ $semesterType }}">
-                                                <input type="hidden" name="course_year" value="{{ $courseYear }}">
-                                                <input type="hidden" name="week_view" value="{{ $weekView }}">
-                                                <input type="hidden" name="card_view" value="{{ $cardView }}">
-                                                <label>Седмица
-                                                    <select name="cycle_week" required>
-                                                        @foreach([1, 2, 3] as $allocationWeek)
-                                                            <option value="{{ $allocationWeek }}" @selected($entry->cycle_week === $allocationWeek)>Седмица {{ $allocationWeek }}</option>
-                                                        @endforeach
-                                                    </select>
-                                                </label>
-                                                <label>Ден
-                                                    <select name="weekday_no" required>
-                                                        @foreach($weekdays as $allocationDayNo => $allocationDayName)
-                                                            <option value="{{ $allocationDayNo }}" @selected($poolAllocationDay === $allocationDayNo)>{{ $allocationDayName }}</option>
-                                                        @endforeach
-                                                    </select>
-                                                </label>
-                                                <label>Лекции
-                                                    <input type="text" inputmode="numeric" pattern="[0-9]*" name="lecture_hours" min="0" max="{{ $poolAllocationMaxLectureHours }}" value="{{ $poolAllocationHoursByType['lecture'] }}" required>
-                                                </label>
-                                                <label>Упражнения
-                                                    <input type="text" inputmode="numeric" pattern="[0-9]*" name="exercise_hours" min="0" max="{{ $poolAllocationMaxExerciseHours }}" value="{{ $poolAllocationHoursByType['exercise'] }}" required>
-                                                </label>
-                                                <label>Самоподготовка
-                                                    <input type="text" inputmode="numeric" pattern="[0-9]*" name="self_study_hours" min="0" max="{{ $entry->display_duration_hours }}" value="{{ $poolAllocationHoursByType['self_study'] }}" required>
-                                                </label>
-                                                <label>Преподавател по лекции
-                                                    <select name="lecture_teacher_id">
-                                                        <x-ui.teacher-options :teachers="$teachers" :selected-teacher-id="$poolLectureTeacherId" blank-label="Не е зададен" />
-                                                    </select>
-                                                </label>
-                                                <label>Преподавател по упражнения
-                                                    <select name="exercise_teacher_id">
-                                                        <x-ui.teacher-options :teachers="$teachers" :selected-teacher-id="$poolExerciseTeacherId" blank-label="Не е зададен" />
-                                                    </select>
-                                                </label>
-                                                @if($poolBalance)
-                                                    <div
-                                                        class="allocation-summary"
-                                                        data-allocation-summary
-                                                        data-plan-lecture="{{ $poolBalance['lecture'] }}"
-                                                        data-plan-exercise="{{ $poolBalance['exercise'] }}"
-                                                        data-plan-self-study="{{ $poolBalance['self_study'] }}"
-                                                        data-scheduled-lecture="{{ $poolBalance['lecture_scheduled'] }}"
-                                                        data-scheduled-exercise="{{ $poolBalance['exercise_scheduled'] }}"
-                                                        data-scheduled-self-study="{{ $poolBalance['self_study_scheduled'] }}"
-                                                        data-current-lecture="{{ $poolAllocationHoursByType['lecture'] }}"
-                                                        data-current-exercise="{{ $poolAllocationHoursByType['exercise'] }}"
-                                                        data-current-self-study="{{ $poolAllocationHoursByType['self_study'] }}"
-                                                        data-occurrences="{{ $poolAllocationOccurrences }}"
-                                                        data-occurrences-week-1="{{ $entry->occurs_on !== null ? 1 : ($academicTerm?->cycleOccurrences(1) ?? 5) }}"
-                                                        data-occurrences-week-2="{{ $entry->occurs_on !== null ? 1 : ($academicTerm?->cycleOccurrences(2) ?? 5) }}"
-                                                        data-occurrences-week-3="{{ $entry->occurs_on !== null ? 1 : ($academicTerm?->cycleOccurrences(3) ?? 5) }}"
-                                                        data-duration="{{ $entry->display_duration_hours }}"
-                                                        data-is-pool="1"
-                                                    >
-                                                        <span data-summary-lecture>Лекции: по план {{ $poolBalance['lecture'] }} ч. · в графика за целия семестър {{ $formatPoolHours($poolBalance['lecture_scheduled']) }} ч. · остават {{ $formatPoolHours($poolBalance['lecture_remaining']) }} ч.</span>
-                                                        <span data-summary-exercise>Упражнения: по план {{ $poolBalance['exercise'] }} ч. · в графика за целия семестър {{ $formatPoolHours($poolBalance['exercise_scheduled']) }} ч. · остават {{ $formatPoolHours($poolBalance['exercise_remaining']) }} ч.</span>
-                                                        <span data-summary-self-study>Самоподготовка: по план {{ $poolBalance['self_study'] }} ч. · в графика за целия семестър {{ $formatPoolHours($poolBalance['self_study_scheduled']) }} ч.</span>
-                                                    </div>
-                                                @endif
-                                                <p class="allocation-error" data-allocation-error role="alert" hidden></p>
-                                                <button class="button primary" type="submit">Постави блока</button>
-                                            </form>
-                                        </details>
-                                    @endunless
-                                    @if($entry->subject_id && $poolGroup->blocks->contains(fn ($block) => ! $block->locked))
-                                        <form class="edit-form" method="POST" action="{{ route('schedules.entries.distribute-pool', $entry) }}">
-                                            @csrf
-                                            <input type="hidden" name="group_id" value="{{ $selectedGroup->id }}">
-                                            <input type="hidden" name="academic_year" value="{{ $academicYear }}">
-                                            <input type="hidden" name="semester_type" value="{{ $semesterType }}">
-                                            <input type="hidden" name="course_year" value="{{ $courseYear }}">
-                                            <input type="hidden" name="cycle_week" value="{{ $cycleWeek }}">
-                                            <input type="hidden" name="week_view" value="{{ $weekView }}">
-                                            <input type="hidden" name="card_view" value="{{ $cardView }}">
-                                            <button class="button" type="submit">Разпредели останалите блокове по дни</button>
-                                        </form>
+                                    @php
+                                        $poolCurriculumSubject = $entry->subject_id
+                                            ? $curriculumSubjects->firstWhere('subject_id', $entry->subject_id)
+                                            : null;
+                                    @endphp
+                                    @if($poolCurriculumSubject)
+                                        @php
+                                            $poolCurriculumEditorId = 'pool-curriculum-subject-editor-'.$poolCurriculumSubject->id.'-'.$entry->id;
+                                            $poolCurriculumEditorOld = old('editor_id') === $poolCurriculumEditorId;
+                                            $poolCurriculumEditorValue = fn (string $name, mixed $default): mixed => $poolCurriculumEditorOld
+                                                ? old($name, $default)
+                                                : $default;
+                                            $poolCurriculumHours = $poolCurriculumSubject->hourValues();
+                                        @endphp
+                                        <button class="button pool-subject-edit-trigger" type="button" data-editor-open="{{ $poolCurriculumEditorId }}">Редакция на дисциплината</button>
+                                        <dialog id="{{ $poolCurriculumEditorId }}" class="ui-editor-dialog" aria-label="Редакция на {{ $poolCurriculumSubject->subject?->name }}" @if($errors->any() && $poolCurriculumEditorOld) data-reopen-editor @endif>
+                                            <header class="ui-editor-dialog__header">
+                                                <strong>{{ $poolCurriculumSubject->subject?->name }} · {{ $poolCurriculumSubject->course_year }} курс · семестър {{ $poolCurriculumSubject->semester_no }}</strong>
+                                                <button class="button" type="button" data-editor-close aria-label="Затвори">Затвори</button>
+                                            </header>
+                                            <div class="ui-editor-dialog__body">
+                                                <form class="curriculum-subject-editor-form" method="POST" action="{{ route('catalog.curriculum-subjects.update', $poolCurriculumSubject) }}">
+                                                    @csrf
+                                                    @method('PATCH')
+                                                    <input type="hidden" name="editor_id" value="{{ $poolCurriculumEditorId }}">
+                                                    <input type="hidden" name="return_to_schedule" value="1">
+                                                    <input type="hidden" name="schedule_group_id" value="{{ $selectedGroup->id }}">
+                                                    <input type="hidden" name="schedule_academic_year" value="{{ $academicYear }}">
+                                                    <input type="hidden" name="schedule_semester_type" value="{{ $semesterType }}">
+                                                    <input type="hidden" name="schedule_course_year" value="{{ $selectedGroup->course_year }}">
+                                                    <input type="hidden" name="schedule_cycle_week" value="{{ $cycleWeek }}">
+                                                    <input type="hidden" name="schedule_week_view" value="{{ $weekView }}">
+                                                    <input type="hidden" name="schedule_card_view" value="{{ $cardView }}">
+                                                    <label>Курс<input name="course_year" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="6" value="{{ $poolCurriculumEditorValue('course_year', $poolCurriculumSubject->course_year) }}" required></label>
+                                                    <label>Семестър<input name="semester_no" type="text" inputmode="numeric" pattern="[0-9]*" min="1" max="12" value="{{ $poolCurriculumEditorValue('semester_no', $poolCurriculumSubject->semester_no) }}" required></label>
+                                                    <label>Категория
+                                                        <select name="subject_category" required>
+                                                            @foreach(['mandatory' => 'Задължителна', 'elective' => 'Избираема', 'optional' => 'Факултативна'] as $value => $label)
+                                                                <option value="{{ $value }}" @selected($poolCurriculumEditorValue('subject_category', $poolCurriculumSubject->subject_category) === $value)>{{ $label }}</option>
+                                                            @endforeach
+                                                        </select>
+                                                    </label>
+                                                    <label>АЗ<input name="auditorium_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $poolCurriculumEditorValue('auditorium_hours', $poolCurriculumHours['auditorium_hours']) }}" required></label>
+                                                    <label>Лекции<input name="lecture_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $poolCurriculumEditorValue('lecture_hours', $poolCurriculumHours['lecture_hours']) }}" required></label>
+                                                    <label>Упражнения<input name="exercise_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $poolCurriculumEditorValue('exercise_hours', $poolCurriculumHours['exercise_hours']) }}" required></label>
+                                                    <label>Добавена самоподготовка<input name="self_study_hours" type="text" inputmode="numeric" pattern="[0-9]*" min="0" max="1000" value="{{ $poolCurriculumEditorValue('self_study_hours', $poolCurriculumHours['self_study_hours']) }}" required></label>
+                                                    <label>Форма на контрол
+                                                        <select name="control_type">
+                                                            <option value="" @selected(! $poolCurriculumEditorValue('control_type', $poolCurriculumHours['control_type']))>Не е зададена</option>
+                                                            <option value="И" @selected($poolCurriculumEditorValue('control_type', $poolCurriculumHours['control_type']) === 'И')>Изпит (И)</option>
+                                                            <option value="ТО" @selected($poolCurriculumEditorValue('control_type', $poolCurriculumHours['control_type']) === 'ТО')>Текуща оценка (ТО)</option>
+                                                            <option value="П" @selected($poolCurriculumEditorValue('control_type', $poolCurriculumHours['control_type']) === 'П')>Продължаваща дисциплина (П)</option>
+                                                        </select>
+                                                    </label>
+                                                    <button class="button primary span" type="submit">Запази промените</button>
+                                                </form>
+                                            </div>
+                                        </dialog>
                                     @endif
                                 @endunless
                             </x-ui.lesson-card>
@@ -1227,8 +1238,32 @@
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
         const message = document.getElementById('drag-message');
         let draggedEntry = null;
+        let editorDragLesson = null;
+        const restoreEditorDrag = () => {
+            if (!editorDragLesson) return;
+            editorDragLesson.draggable = true;
+            editorDragLesson = null;
+        };
+        document.addEventListener('pointerdown', (event) => {
+            const target = event.target;
+            if (!(target instanceof Element) || !target.closest('dialog')) return;
+
+            const lesson = target.closest('.lesson[draggable="true"]');
+            if (!lesson) return;
+
+            restoreEditorDrag();
+            editorDragLesson = lesson;
+            lesson.draggable = false;
+        }, true);
+        window.addEventListener('pointerup', restoreEditorDrag, true);
+        window.addEventListener('pointercancel', restoreEditorDrag, true);
+        window.addEventListener('blur', restoreEditorDrag);
         document.querySelectorAll('.lesson[draggable="true"]').forEach((lesson) => {
-            lesson.addEventListener('dragstart', () => {
+            lesson.addEventListener('dragstart', (event) => {
+                if (editorDragLesson === lesson) {
+                    event.preventDefault();
+                    return;
+                }
                 draggedEntry = lesson;
                 message.textContent = '';
             });

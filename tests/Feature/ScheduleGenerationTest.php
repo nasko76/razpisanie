@@ -18,6 +18,7 @@ use App\Services\ScheduleOptimizationService;
 use App\Services\ScheduleService;
 use App\Services\ScheduleSuggestionService;
 use App\Services\ScheduleWorkloadCalculator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -98,6 +99,152 @@ function createScheduleFixtures(): array
 
     return compact('specialty', 'curriculumVersion', 'group', 'subject', 'curriculumSubject', 'teacher', 'room');
 }
+
+it('loads subject equivalence data once when rendering a schedule', function () {
+    $fixtures = createScheduleFixtures();
+
+    foreach ([1, 2, 3] as $weekdayNo) {
+        TimetableEntry::query()->create([
+            'group_id' => $fixtures['group']->id,
+            'subject_id' => $fixtures['subject']->id,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+            'cycle_week' => 1,
+            'weekday_no' => $weekdayNo,
+            'start_time' => '08:00:00',
+            'end_time' => '11:45:00',
+            'duration_hours' => 4,
+        ]);
+    }
+
+    DB::enableQueryLog();
+
+    $this->actingAs(createScheduleAdmin())
+        ->get(route('schedules.index', [
+            'group_id' => $fixtures['group']->id,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+        ]))
+        ->assertOk();
+
+    $equivalenceQueries = collect(DB::getQueryLog())
+        ->filter(fn (array $query): bool => str_contains(strtolower($query['query']), 'from "subjects"')
+            && str_contains(strtolower($query['query']), 'select "id", "name"'))
+        ->count();
+
+    DB::disableQueryLog();
+
+    expect($equivalenceQueries)->toBe(1);
+});
+
+it('counts equivalent subject entries from a shared flow in the curriculum balance', function () {
+    $fixtures = createScheduleFixtures();
+    $fixtures['subject']->update(['name' => 'Пластична анатомия I част']);
+    $fixtures['curriculumSubject']->update([
+        'auditorium_hours' => 30,
+        'lecture_hours' => 15,
+        'exercise_hours' => 15,
+    ]);
+    $equivalentSubject = Subject::query()->create([
+        'code' => 'ANAT-101',
+        'name' => 'Анатомично рисуване I част',
+    ]);
+    $fixtures['subject']->syncEquivalentSubjects([$equivalentSubject->id]);
+    $flow = StudentFlow::query()->create([
+        'name' => 'Анатомично рисуване I част - поток',
+        'subject_id' => $equivalentSubject->id,
+        'coverage_types' => ['lecture', 'exercise'],
+    ]);
+    $flow->groups()->sync([$fixtures['group']->id]);
+
+    $poolEntry = TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $equivalentSubject->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_type' => 'lecture',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 1,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => true,
+        'pool_reason' => 'manual',
+    ]);
+    $duplicatePoolEntry = TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $equivalentSubject->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_type' => 'lecture',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 3,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => true,
+        'pool_reason' => 'manual',
+    ]);
+
+    app(ScheduleService::class)->moveEntry($poolEntry, [
+        'cycle_week' => 1,
+        'weekday_no' => 1,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'teacher_id' => $fixtures['teacher']->id,
+        'room_id' => null,
+        'student_flow_id' => $flow->id,
+        'locked' => false,
+        'is_in_pool' => false,
+    ]);
+    TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $fixtures['subject']->id,
+        'student_flow_id' => $flow->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_type' => 'exercise',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 2,
+        'start_time' => '13:00:00',
+        'end_time' => '15:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => false,
+    ]);
+
+    $response = $this->actingAs(createScheduleAdmin())
+        ->get(route('schedules.index', [
+            'group_id' => $fixtures['group']->id,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+        ]))
+        ->assertOk();
+    $balance = $response->viewData('workloadBalances')->get($fixtures['subject']->id);
+
+    expect($poolEntry->fresh()->student_flow_id)->toBe($flow->id)
+        ->and($duplicatePoolEntry->fresh())->toBeNull()
+        ->and($flow->fresh()->name)->toBe('Анатомично рисуване I част - поток')
+        ->and($balance['lecture_scheduled'])->toBe(15.0)
+        ->and($balance['lecture_remaining'])->toBe(0)
+        ->and($balance['exercise_scheduled'])->toBe(15.0)
+        ->and($balance['scheduled'])->toBe(30.0)
+        ->and($response->getContent())->toContain('class="lesson-title">Пластична анатомия I част</span>')
+        ->and($response->getContent())->toContain('↔ ОБЩ ПОТОК · Пластична анатомия I част')
+        ->and($response->getContent())->not->toContain('↔ ОБЩ ПОТОК · Анатомично рисуване I част - поток')
+        ->and($response->viewData('flowDisplayNames')[$flow->id])->toBe('Пластична анатомия I част')
+        ->and($response->viewData('entries')
+            ->where('student_flow_id', $flow->id)
+            ->pluck('subject.name')
+            ->unique()
+            ->values()
+            ->all())->toBe(['Пластична анатомия I част'])
+        ->and($response->viewData('poolEntries')->pluck('entry.id'))->not->toContain($poolEntry->id)
+        ->and($response->viewData('workloadSummary')['pooled'])->toBe(0);
+});
 
 it('shows only a teacher first name and surname throughout the schedule', function () {
     $fixtures = createScheduleFixtures();
@@ -1731,7 +1878,7 @@ it('reopens a single block allocation and syncs self-study without changing plan
 
     $this->get(route('schedules.index', $filters))
         ->assertOk()
-        ->assertSee('Часове в този блок')
+        ->assertSee('Часове по вид')
         ->assertSee('Лекции: по план 45 ч. · в графика за целия семестър 10 ч. · остават 35 ч.')
         ->assertSee('name="lecture_hours" min="0" max="9" value="2"', false)
         ->assertSee('name="exercise_hours" min="0" max="9" value="2"', false)
@@ -1999,7 +2146,7 @@ it('rejects placing a lecture block when the semester plan is already full', fun
         'end_time' => '08:45:00',
         'duration_hours' => 1,
         'is_in_pool' => true,
-        'pool_reason' => 'excess',
+        'pool_reason' => 'auto',
     ]);
 
     expect(fn () => app(ScheduleService::class)->moveEntry($poolEntry, [
@@ -2016,6 +2163,163 @@ it('rejects placing a lecture block when the semester plan is already full', fun
         ValidationException::class,
         'Всички часове по план за лекции вече са поставени.',
     );
+});
+
+it('places an automatic pool block as exercise when lecture hours are full', function () {
+    $fixtures = createScheduleFixtures();
+    $fixtures['curriculumSubject']->update([
+        'auditorium_hours' => 30,
+        'lecture_hours' => 15,
+        'exercise_hours' => 15,
+    ]);
+    $exerciseTeacher = Teacher::query()->create([
+        'first_name' => 'Мария',
+        'last_name' => 'Петрова',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    TeacherAssignment::query()->create([
+        'teacher_id' => $exerciseTeacher->id,
+        'subject_id' => $fixtures['subject']->id,
+        'curriculum_version_id' => $fixtures['curriculumVersion']->id,
+        'course_year' => 1,
+        'semester' => 'winter',
+        'coverage_type' => 'exercise',
+    ]);
+    $flow = StudentFlow::query()->create([
+        'name' => 'Цветознание - поток',
+        'subject_id' => $fixtures['subject']->id,
+        'coverage_types' => ['lecture', 'exercise'],
+    ]);
+    $flow->groups()->sync([$fixtures['group']->id]);
+
+    TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $fixtures['subject']->id,
+        'student_flow_id' => $flow->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_type' => 'lecture',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 1,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => false,
+    ]);
+    $poolEntry = TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $fixtures['subject']->id,
+        'student_flow_id' => $flow->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_type' => 'lecture',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 2,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => true,
+        'pool_reason' => 'auto',
+    ]);
+
+    app(ScheduleService::class)->moveEntry($poolEntry, [
+        'cycle_week' => 1,
+        'weekday_no' => 2,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'teacher_id' => $fixtures['teacher']->id,
+        'room_id' => null,
+        'locked' => false,
+        'is_in_pool' => false,
+    ]);
+
+    expect($poolEntry->fresh()->coverage_type)->toBe('exercise')
+        ->and($poolEntry->fresh()->teacher_id)->toBe($exerciseTeacher->id)
+        ->and($poolEntry->fresh()->is_in_pool)->toBeFalse();
+});
+
+it('reclassifies an automatic allocated pool block when only exercise hours remain', function () {
+    $fixtures = createScheduleFixtures();
+    $fixtures['curriculumSubject']->update([
+        'auditorium_hours' => 30,
+        'lecture_hours' => 15,
+        'exercise_hours' => 15,
+    ]);
+    $exerciseTeacher = Teacher::query()->create([
+        'first_name' => 'Мария',
+        'last_name' => 'Петрова',
+        'max_daily_hours' => 8,
+        'weekly_workload_hours' => 12,
+        'active' => true,
+    ]);
+    TeacherAssignment::query()->create([
+        'teacher_id' => $exerciseTeacher->id,
+        'subject_id' => $fixtures['subject']->id,
+        'curriculum_version_id' => $fixtures['curriculumVersion']->id,
+        'course_year' => 1,
+        'semester' => 'winter',
+        'coverage_type' => 'exercise',
+    ]);
+    $flow = StudentFlow::query()->create([
+        'name' => 'Цветознание - поток',
+        'subject_id' => $fixtures['subject']->id,
+        'coverage_types' => ['lecture', 'exercise'],
+    ]);
+    $flow->groups()->sync([$fixtures['group']->id]);
+
+    TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $fixtures['subject']->id,
+        'student_flow_id' => $flow->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_type' => 'lecture',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 1,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => false,
+    ]);
+    $poolEntry = TimetableEntry::query()->create([
+        'group_id' => $fixtures['group']->id,
+        'subject_id' => $fixtures['subject']->id,
+        'student_flow_id' => $flow->id,
+        'teacher_id' => $fixtures['teacher']->id,
+        'coverage_allocation_id' => (string) Str::uuid(),
+        'coverage_type' => 'lecture',
+        'academic_year' => '2026/2027',
+        'semester_type' => 'winter',
+        'cycle_week' => 1,
+        'weekday_no' => 2,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'is_in_pool' => true,
+        'pool_reason' => 'auto',
+    ]);
+
+    app(ScheduleService::class)->moveEntry($poolEntry, [
+        'cycle_week' => 1,
+        'weekday_no' => 2,
+        'start_time' => '08:00:00',
+        'end_time' => '10:45:00',
+        'duration_hours' => 3,
+        'teacher_id' => $fixtures['teacher']->id,
+        'room_id' => null,
+        'locked' => false,
+        'is_in_pool' => false,
+    ]);
+
+    expect($poolEntry->fresh()->coverage_type)->toBe('exercise')
+        ->and($poolEntry->fresh()->teacher_id)->toBe($exerciseTeacher->id)
+        ->and($poolEntry->fresh()->is_in_pool)->toBeFalse();
 });
 
 it('reports when all planned lecture hours are already placed', function () {
@@ -2316,7 +2620,6 @@ it('keeps the curriculum subject name for each group in an equivalent shared flo
     $equivalentSubject = Subject::query()->create([
         'code' => 'HIS-101-P1',
         'name' => 'История на изобразителното изкуство I част',
-        'equivalence_key' => $fixtures['subject']->name,
     ]);
     expect($equivalentSubject->equivalentIds())->toContain($fixtures['subject']->id)
         ->and($fixtures['subject']->equivalentIds())->toContain($equivalentSubject->id);
@@ -2403,8 +2706,8 @@ it('displays one shared pool using the selected group curriculum subject name', 
     $localSubject = Subject::query()->create([
         'code' => 'ANAT-PLASTIC',
         'name' => 'Пластична анатомия I част',
-        'equivalence_key' => $originalSubject->name,
     ]);
+    $originalSubject->syncEquivalentSubjects([$localSubject->id]);
     $fixtures['curriculumSubject']->update(['subject_id' => $localSubject->id]);
 
     $otherSpecialty = Specialty::query()->create([
@@ -2470,6 +2773,105 @@ it('displays one shared pool using the selected group curriculum subject name', 
         ->and($poolEntries->first()->entry->subject_id)->toBe($localSubject->id);
 });
 
+it('uses the selected curriculum name and removes duplicate flow pools for an equivalent subject', function () {
+    $fixtures = createScheduleFixtures();
+    $originalSubject = $fixtures['subject'];
+    $originalSubject->update(['name' => 'Анатомично рисуване I част']);
+    $planSubject = Subject::query()->create([
+        'code' => 'ANAT-PLASTIC',
+        'name' => 'Пластична анатомия I част',
+    ]);
+    $originalSubject->syncEquivalentSubjects([$planSubject->id]);
+
+    $otherSpecialty = Specialty::query()->create([
+        'name' => 'Графика',
+        'code' => 'GRA',
+        'degree' => 'Бакалавър',
+    ]);
+    $otherVersion = CurriculumVersion::query()->create([
+        'specialty_id' => $otherSpecialty->id,
+        'name' => 'План 2026',
+        'version_year' => 2026,
+        'is_active' => true,
+    ]);
+    $otherGroup = StudentGroup::query()->create([
+        'specialty_id' => $otherSpecialty->id,
+        'curriculum_version_id' => $otherVersion->id,
+        'course_year' => 1,
+        'group_name' => '1',
+        'student_count' => 18,
+    ]);
+    CurriculumSubject::query()->create([
+        'curriculum_version_id' => $otherVersion->id,
+        'subject_id' => $planSubject->id,
+        'semester_no' => 1,
+        'course_year' => 1,
+        'auditorium_hours' => 30,
+        'lecture_hours' => 15,
+        'exercise_hours' => 15,
+        'is_selected' => true,
+    ]);
+
+    $flow = StudentFlow::query()->create([
+        'name' => 'Анатомично рисуване I част - поток',
+        'subject_id' => $originalSubject->id,
+        'coverage_types' => ['lecture'],
+    ]);
+    $flow->groups()->sync([$fixtures['group']->id, $otherGroup->id]);
+
+    foreach ([
+        [
+            'group_id' => $fixtures['group']->id,
+            'subject_id' => $originalSubject->id,
+            'student_flow_id' => $flow->id,
+            'is_in_pool' => false,
+            'cycle_week' => 1,
+        ],
+        [
+            'group_id' => $fixtures['group']->id,
+            'subject_id' => $originalSubject->id,
+            'student_flow_id' => $flow->id,
+            'is_in_pool' => true,
+            'cycle_week' => 2,
+        ],
+        [
+            'group_id' => $otherGroup->id,
+            'subject_id' => $planSubject->id,
+            'student_flow_id' => null,
+            'is_in_pool' => true,
+            'cycle_week' => 2,
+        ],
+    ] as $entry) {
+        TimetableEntry::query()->create([
+            ...$entry,
+            'teacher_id' => $fixtures['teacher']->id,
+            'coverage_type' => 'lecture',
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+            'weekday_no' => 1,
+            'start_time' => '16:00:00',
+            'end_time' => '18:30:00',
+            'duration_hours' => 3,
+        ]);
+    }
+
+    $response = $this->actingAs(createScheduleAdmin())
+        ->get(route('schedules.index', [
+            'group_id' => $otherGroup->id,
+            'academic_year' => '2026/2027',
+            'semester_type' => 'winter',
+        ]))
+        ->assertOk();
+
+    $placedFlowEntry = $response->viewData('entries')
+        ->first(fn (TimetableEntry $entry): bool => $entry->student_flow_id === $flow->id);
+
+    expect($response->viewData('flowDisplayNames')[$flow->id])->toBe($planSubject->name)
+        ->and($placedFlowEntry?->subject?->name)->toBe($planSubject->name)
+        ->and($response->viewData('workloadBalances')->get($planSubject->id)['lecture_scheduled'])->toBe(15.0)
+        ->and($response->viewData('poolEntries'))->toBeEmpty();
+});
+
 it('offers and merges all compatible overlapping lessons using the saved reference time and room', function () {
     $fixtures = createScheduleFixtures();
     $groups = collect([$fixtures['group']]);
@@ -2523,7 +2925,7 @@ it('offers and merges all compatible overlapping lessons using the saved referen
     foreach ($groups->take(3) as $group) {
         $this->get(route('schedules.index', [
             ...$filters, 'group_id' => $group->id,
-        ]))->assertOk()->assertSee('Общ поток: '.$flow->name);
+        ]))->assertOk()->assertSee('Общ поток: '.$fixtures['subject']->name);
     }
 });
 
@@ -4746,7 +5148,12 @@ it('shows auditorium and self-study hours in the aggregate pool as blocks are pl
     ]))->assertOk()
         ->assertSee('В пула: 100 уч. ч.')
         ->assertSee('08:00–11:45')
-        ->assertSee('Самоподготовка');
+        ->assertSee('Самоподготовка')
+        ->assertSee('<table class="pool-coverage-table"', false)
+        ->assertSee('<th scope="col">По план</th>', false)
+        ->assertSee('<th scope="col">Поставени</th>', false)
+        ->assertSee('<th scope="col">Остават</th>', false)
+        ->assertSee('<td>Самоподготовка</td>', false);
     $poolGroups = $response->viewData('poolEntries');
     expect($poolGroups)->toHaveCount(1)
         ->and($poolGroups->first()->block_count)->toBe(5)
@@ -4858,12 +5265,12 @@ it('renders drag data for placed blocks and preselects a complete pool allocatio
         ->assertOk()
         ->assertSee('data-update-url="'.route('schedules.update', $poolEntry).'"', false)
         ->assertSee('data-coverage-type="lecture"', false)
-        ->assertSee('name="lecture_hours" min="0" max="8" value="4"', false)
+        ->assertSee('name="lecture_hours" min="0" max="12" value="4"', false)
         ->assertSee('name="exercise_hours"', false)
         ->assertSee('name="self_study_hours"', false)
         ->assertSee('name="weekday_no"', false)
         ->assertDontSee('name="allocations[', false)
-        ->assertSee('Настрой часовете за този блок')
+        ->assertSee('Часове по вид')
         ->assertSee('data-update-url="'.route('schedules.update', $placedEntry).'"', false)
         ->assertSee('data-start-time="13:00"', false)
         ->assertSee('data-duration-hours="4"', false);
@@ -6245,12 +6652,12 @@ it('schedules a common flow lecture only once and exposes it to every member gro
             'semester_type' => 'winter',
         ]))
         ->assertOk()
-        ->assertSee('Общ поток: Общи лекции');
+        ->assertSee('Общ поток: '.$fixtures['subject']->name);
     $this->get(route('schedules.index', [
         'group_id' => $fixtures['group']->id,
         'academic_year' => '2026/2027',
         'semester_type' => 'winter',
-    ]))->assertOk()->assertSee('Общ поток: Общи лекции');
+    ]))->assertOk()->assertSee('Общ поток: '.$fixtures['subject']->name);
 
     TimetableEntry::query()->create([
         'group_id' => $otherGroup->id,
@@ -6833,17 +7240,79 @@ it('allows a shared flow across subjects marked as the same discipline', functio
 
     $this->actingAs($admin)->patch(route('catalog.subjects.update', $fixtures['subject']), [
         'name' => $fixtures['subject']->name,
-        'equivalence_key' => 'История',
-    ]);
-    $this->actingAs($admin)->patch(route('catalog.subjects.update', $otherSubject), [
-        'name' => $otherSubject->name,
-        'equivalence_key' => 'история',
-    ]);
+        'equivalent_subject_ids' => [$otherSubject->id],
+    ])->assertRedirect()->assertSessionHasNoErrors();
 
     $this->actingAs($admin)->post(route('catalog.student-flows.store'), $payload)
         ->assertSessionHasNoErrors();
     expect(StudentFlow::query()->count())->toBe(1);
 });
+
+it('lets an administrator select multiple existing equivalent subjects', function () {
+    $fixtures = createScheduleFixtures();
+    $firstEquivalent = Subject::query()->create(['code' => 'ART-1', 'name' => 'Изкуствознание I']);
+    $secondEquivalent = Subject::query()->create(['code' => 'ART-2', 'name' => 'Изкуствознание II']);
+
+    $this->actingAs(createScheduleAdmin())
+        ->patch(route('catalog.subjects.update', $fixtures['subject']), [
+            'name' => $fixtures['subject']->name,
+            'equivalent_subject_ids' => [$firstEquivalent->id, $secondEquivalent->id],
+        ])
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    expect($fixtures['subject']->fresh()->equivalentSubjects->modelKeys())
+        ->toBe([$firstEquivalent->id, $secondEquivalent->id])
+        ->and($firstEquivalent->fresh()->equivalentSubjects->modelKeys())
+        ->toContain($fixtures['subject']->id)
+        ->and($secondEquivalent->fresh()->equivalentSubjects->modelKeys())
+        ->toContain($fixtures['subject']->id);
+
+    $response = $this->actingAs(createScheduleAdmin())
+        ->get(route('catalog.index', ['tab' => 'subjects']))
+        ->assertOk()
+        ->assertSee('name="equivalent_subject_ids[]"', false)
+        ->assertSee('data-equivalent-subject-add', false)
+        ->assertSee('+ Добави дисциплина');
+
+    expect($response->getContent())->toContain('value="'.$firstEquivalent->id.'" selected')
+        ->and($response->getContent())->toContain('value="'.$secondEquivalent->id.'" selected');
+
+    $this->actingAs(createScheduleAdmin())
+        ->patch(route('catalog.subjects.update', $fixtures['subject']), [
+            'name' => $fixtures['subject']->name,
+            'equivalent_subject_ids' => [$secondEquivalent->id],
+        ])
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    expect($fixtures['subject']->fresh()->equivalentSubjects->modelKeys())
+        ->toBe([$secondEquivalent->id])
+        ->and($firstEquivalent->fresh()->equivalentSubjects)
+        ->toBeEmpty()
+        ->and($secondEquivalent->fresh()->equivalentSubjects->modelKeys())
+        ->toContain($fixtures['subject']->id);
+});
+
+it('rejects duplicate and self-equivalent subject selections', function () {
+    $fixtures = createScheduleFixtures();
+    $otherSubject = Subject::query()->create(['code' => 'ART-1', 'name' => 'Изкуствознание']);
+
+    $this->actingAs(createScheduleAdmin())
+        ->from(route('catalog.index', ['tab' => 'subjects']))
+        ->patch(route('catalog.subjects.update', $fixtures['subject']), [
+            'name' => $fixtures['subject']->name,
+            'equivalent_subject_ids' => [$fixtures['subject']->id, $otherSubject->id, $otherSubject->id],
+        ])
+        ->assertSessionHasErrors([
+            'equivalent_subject_ids.0',
+            'equivalent_subject_ids.2',
+        ]);
+
+    expect($fixtures['subject']->fresh()->equivalentSubjects)->toBeEmpty()
+        ->and($otherSubject->fresh()->equivalentSubjects)->toBeEmpty();
+});
+
 it('suggests all groups with the selected subject and generates a default flow name', function () {
     $fixtures = createScheduleFixtures();
     $secondGroup = StudentGroup::query()->create([
@@ -7915,8 +8384,8 @@ it('shows all three weeks as drop targets and labels lecture and exercise teache
         'active' => true,
     ]);
     foreach ([
-        ['week' => 1, 'day' => 1, 'teacher_id' => $fixtures['teacher']->id, 'coverage' => 'lecture'],
-        ['week' => 2, 'day' => 2, 'teacher_id' => $exerciseTeacher->id, 'coverage' => 'exercise'],
+        ['week' => 1, 'day' => 1, 'teacher_id' => $exerciseTeacher->id, 'coverage' => 'exercise', 'in_pool' => true],
+        ['week' => 2, 'day' => 2, 'teacher_id' => $fixtures['teacher']->id, 'coverage' => 'lecture'],
     ] as $lesson) {
         TimetableEntry::query()->create([
             'group_id' => $fixtures['group']->id,
@@ -7930,6 +8399,7 @@ it('shows all three weeks as drop targets and labels lecture and exercise teache
             'end_time' => '11:45:00',
             'duration_hours' => 4,
             'coverage_type' => $lesson['coverage'],
+            'is_in_pool' => $lesson['in_pool'] ?? false,
             'locked' => false,
         ]);
     }
@@ -7948,7 +8418,7 @@ it('shows all three weeks as drop targets and labels lecture and exercise teache
     ]);
 
     $admin = createScheduleAdmin();
-    $this->actingAs($admin)
+    $response = $this->actingAs($admin)
         ->get(route('schedules.index', [
             'group_id' => $fixtures['group']->id,
             'academic_year' => '2026/2027',
@@ -7960,7 +8430,11 @@ it('shows all three weeks as drop targets and labels lecture and exercise teache
         ->assertSee('aria-label="Разписание за седмица 3"', false)
         ->assertSee('data-drop-week="3"', false)
         ->assertSee('Лекции: Иван Иванов')
-        ->assertSee('Упражнения: Мария Петрова');
+        ->assertSee('Упражнения: Мария Петрова')
+        ->assertViewHas('teacherNamesBySubject', fn (array $teacherNames): bool => ($teacherNames['group:'.$fixtures['group']->id.':'.$fixtures['subject']->id] ?? [])
+            === ['Лекции: Иван Иванов', 'Упражнения: Мария Петрова']);
+    expect(strpos($response->getContent(), 'Лекции: Иван Иванов'))
+        ->toBeLessThan(strpos($response->getContent(), 'Упражнения: Мария Петрова'));
 
     TimetableEntry::query()->update(['teacher_id' => $fixtures['teacher']->id]);
 
@@ -8115,6 +8589,9 @@ it('shows missing resources and keeps teacher, room, and capacity actions in the
         ->assertSee('<dialog class="lesson-editor-dialog"', false)
         ->assertSee('data-lesson-editor-trigger', false)
         ->assertSee('type="time" lang="en-GB" name="start_time"', false)
+        ->assertSee("document.addEventListener('pointerdown'", false)
+        ->assertSee("target.closest('dialog')", false)
+        ->assertSee("window.addEventListener('pointerup', restoreEditorDrag, true)", false)
         ->assertDontSee('Бърза корекция')
         ->assertSee('Преподавател по лекции')
         ->assertSee('Капацитет на ')
@@ -8130,6 +8607,8 @@ it('shows missing resources and keeps teacher, room, and capacity actions in the
     expect($dialog)->not->toBeNull()
         ->and($xpath->query('.//button[@type="submit" and @form="lesson-editor-'.$entry->id.'"]', $dialog)->length)->toBe(1)
         ->and($xpath->query('.//button[@data-lesson-editor-close]', $dialog)->length)->toBe(1)
+        ->and($xpath->query('.//button[contains(concat(" ", normalize-space(@class), " "), " pool-action ")]', $dialog)->length)->toBe(1)
+        ->and($xpath->query('.//*[@data-allocation-error]', $dialog)->length)->toBe(1)
         ->and($xpath->query('.//form[@id="lesson-editor-'.$entry->id.'"]//form', $dialog)->length)->toBe(0)
         ->and($xpath->query('.//input[@name="lecture_hours" or @name="exercise_hours" or @name="self_study_hours" or @name="capacity"]', $dialog)->length)->toBe(4);
 
@@ -8572,25 +9051,64 @@ it('allows mandatory plan subjects to be switched off and filters visible plan s
     expect(collect($result['entries'])->where('subject_id', $fixtures['subject']->id))->toBeEmpty();
 });
 
-it('allows manual per-block allocation without changing the curriculum value until saved', function () {
+it('opens the curriculum subject editor from the pool and returns to the schedule after saving', function () {
     $fixtures = createScheduleFixtures();
     $fixtures['curriculumSubject']->update(['self_study_hours' => 40]);
     $admin = createScheduleAdmin();
     $this->actingAs($admin);
 
     app(ScheduleService::class)->generateForGroup($fixtures['group'], '2026/2027', 'winter');
-    $entry = TimetableEntry::query()->where('is_in_pool', true)->firstOrFail();
-    $this->get(route('schedules.index', [
+    $filters = [
         'group_id' => $fixtures['group']->id,
         'academic_year' => '2026/2027',
         'semester_type' => 'winter',
-    ]))->assertOk()
+        'course_year' => 1,
+        'cycle_week' => 2,
+        'week_view' => '2',
+        'card_view' => 'standard',
+    ];
+    $editorId = 'pool-curriculum-subject-editor-'.$fixtures['curriculumSubject']->id.'-';
+    $this->get(route('schedules.index', $filters))
+        ->assertOk()
+        ->assertSee('Редакция на дисциплината')
+        ->assertSee('data-editor-open="'.$editorId, false)
+        ->assertSee('<dialog id="'.$editorId, false)
+        ->assertSee('name="auditorium_hours"', false)
+        ->assertSee('name="lecture_hours"', false)
+        ->assertSee('name="exercise_hours"', false)
         ->assertSee('name="self_study_hours"', false)
-        ->assertSee('Настрой часовете за този блок')
-        ->assertSee('allocate-pool-entry');
+        ->assertSee('name="control_type"', false)
+        ->assertDontSee('Настрой часовете за този блок')
+        ->assertDontSee('Разпредели останалите блокове по дни');
 
-    app(ScheduleService::class)->parkEntry($entry->fresh());
-    expect($fixtures['curriculumSubject']->fresh()->self_study_hours)->toBe(40);
+    $this->patch(route('catalog.curriculum-subjects.update', $fixtures['curriculumSubject']), [
+        'course_year' => 1,
+        'semester_no' => 1,
+        'subject_category' => 'mandatory',
+        'auditorium_hours' => 90,
+        'lecture_hours' => 40,
+        'exercise_hours' => 50,
+        'self_study_hours' => 48,
+        'control_type' => 'ТО',
+        'return_to_schedule' => 1,
+        'schedule_group_id' => $fixtures['group']->id,
+        'schedule_academic_year' => '2026/2027',
+        'schedule_semester_type' => 'winter',
+        'schedule_course_year' => 1,
+        'schedule_cycle_week' => 2,
+        'schedule_week_view' => '2',
+        'schedule_card_view' => 'standard',
+    ])->assertRedirect(route('schedules.index', $filters))
+        ->assertSessionHas('status', fn (string $status): bool => str_contains($status, 'Провери разписанието'));
+
+    expect($fixtures['curriculumSubject']->fresh()->hourValues())
+        ->toMatchArray([
+            'auditorium_hours' => 90,
+            'lecture_hours' => 40,
+            'exercise_hours' => 50,
+            'self_study_hours' => 48,
+            'control_type' => 'ТО',
+        ]);
 });
 
 it('does not modify curriculum self-study when the schedule is generated again', function () {
@@ -10111,7 +10629,7 @@ it('resolves a missing block teacher from its scoped assignment and renders past
         ]))
         ->assertOk()
         ->assertSee('Упражнения: ас. Мария Петрова')
-        ->assertSee('↔ ОБЩ ПОТОК · Рисуване · общ поток')
+        ->assertSee('↔ ОБЩ ПОТОК · Рисуване')
         ->assertSee('style="--teacher-color: '.$fixtures['teacher']->color.'; --teacher-color-soft: '.$fixtures['teacher']->color.'1A;"', false)
         ->assertSee('name="exercise_teacher_id"', false)
         ->assertSee('value="'.$assistant->id.'" selected', false)
